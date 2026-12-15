@@ -1,0 +1,7 @@
+/target
+prices_cache.json
+prices_cache.json.tmp
+config.json
+*.old
+*.new
+*.pdb

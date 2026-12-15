@@ -165,11 +165,15 @@ fn main() {
         }
     };
     println!(
-        "Liga: {} | {} ítems | 1 div = {:.1} ex | Caché: {}",
+        "Versión: v{} | Última actualización: {}",
+        updater::CURRENT_VERSION,
+        db.updated_at_local_str(true)
+    );
+    println!(
+        "Liga: {} | {} ítems | 1 div = {:.1} ex",
         db.cache.league,
         db.cache.items.len(),
-        db.cache.rates.exalted_per_divine,
-        db.age_label()
+        db.cache.rates.exalted_per_divine
     );
     println!("Atajos globales (modo bajo demanda, 0% CPU en espera):");
     println!("  F7             -> Analizar pantalla y fijar precios hasta clic o Esc");
@@ -186,6 +190,7 @@ fn main() {
         panel: None,
         league: shared_db.read().unwrap().cache.league.clone(),
         cache_age: shared_db.read().unwrap().age_label(),
+        last_updated: shared_db.read().unwrap().updated_at_local_str(false),
         pinned: false,
         primary_currency: cfg.primary_currency.clone(),
     }));
@@ -227,14 +232,20 @@ fn main() {
                         let league = new_db.cache.league.clone();
                         let count = new_db.cache.items.len();
                         let age = new_db.age_label();
+                        let updated_short = new_db.updated_at_local_str(false);
+                        let updated_full = new_db.updated_at_local_str(true);
                         if let Ok(mut w) = db_ref.write() {
                             *w = new_db;
                         }
                         if let Ok(mut st) = state_ref.lock() {
                             st.league = league.clone();
                             st.cache_age = age;
+                            st.last_updated = updated_short;
                         }
-                        println!("[Precios] Actualizado: {count} ítems ({league}).");
+                        println!(
+                            "[Precios] Actualizado: {count} ítems ({league}) | Versión: v{} | Última actualización: {updated_full}",
+                            updater::CURRENT_VERSION
+                        );
                         notify_overlay_update();
                     }
                     Err(e) => {
@@ -319,7 +330,7 @@ fn main() {
                     }
                 };
 
-                let (detected, league, age) = {
+                let (detected, league, age, updated_short) = {
                     let db_guard = db_ref.read().unwrap();
                     let pass1 = parser::detect_panel(&lines, &db_guard);
 
@@ -408,6 +419,7 @@ fn main() {
                         parser::merge_panels(parser::merge_panels(pass1, pass2), pass3),
                         db_guard.cache.league.clone(),
                         db_guard.age_label(),
+                        db_guard.updated_at_local_str(false),
                     )
                 };
 
@@ -427,6 +439,7 @@ fn main() {
                         st.panel = Some(panel);
                         st.league = league;
                         st.cache_age = age;
+                        st.last_updated = updated_short;
                         st.pinned = true;
                     }
                     notify_overlay_update();

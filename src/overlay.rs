@@ -33,7 +33,7 @@ const HOTKEY_CHECK_UPDATE: i32 = 5;
 
 // Non-black color key so dark text/borders are never punched through
 const COLOR_KEY: u32 = 0x00030201; // BGR: R=1, G=2, B=3
-const OVERLAY_WIDTH: i32 = 292;
+const OVERLAY_WIDTH: i32 = 316;
 const HEADER_HEIGHT: i32 = 28;
 
 #[derive(Debug, Clone)]
@@ -41,6 +41,7 @@ pub struct OverlayState {
     pub panel: Option<DetectedPanel>,
     pub league: String,
     pub cache_age: String,
+    pub last_updated: String,
     pub pinned: bool,
     pub primary_currency: String,
 }
@@ -351,9 +352,18 @@ unsafe fn paint_overlay(hwnd: HWND) {
     let old_font = SelectObject(hdc, font_header);
     SetTextColor(hdc, rgb(212, 185, 130));
     let header_text = if state.pinned {
-        format!("RunePolle ({}) | Clic/Esc cerrar", state.cache_age)
+        format!(
+            "RunePolle v{} · {} | Clic/Esc",
+            crate::updater::CURRENT_VERSION,
+            state.last_updated
+        )
     } else {
-        format!("RunePolle | {} | {}", state.league, state.cache_age)
+        format!(
+            "RunePolle v{} · {} | {}",
+            crate::updater::CURRENT_VERSION,
+            state.last_updated,
+            state.league
+        )
     };
     let mut header_rect = RECT {
         left: 10,

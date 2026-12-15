@@ -1,4 +1,4 @@
-use chrono::Utc;
+use chrono::{DateTime, Local, Utc};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -145,6 +145,19 @@ impl PriceDb {
             format!("{}m", secs / 60)
         } else {
             format!("{}h{}m", secs / 3600, (secs % 3600) / 60)
+        }
+    }
+
+    pub fn updated_at_local_str(&self, include_year: bool) -> String {
+        if let Some(dt) = DateTime::from_timestamp(self.cache.updated_at_unix, 0) {
+            let local = dt.with_timezone(&Local);
+            if include_year {
+                local.format("%d/%m/%Y %H:%M").to_string()
+            } else {
+                local.format("%d/%m %H:%M").to_string()
+            }
+        } else {
+            self.age_label()
         }
     }
 

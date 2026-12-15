@@ -174,11 +174,13 @@ fn main() {
     println!("Atajos globales (modo bajo demanda, 0% CPU en espera):");
     println!("  F7             -> Analizar pantalla y fijar precios hasta clic o Esc");
     println!("  F9             -> Actualizar precios desde poe.ninja ahora");
+    println!("  F10            -> Comprobar y descargar actualizaciones ahora");
     println!("  Ctrl+Shift+Q   -> Salir");
 
     let shared_db = Arc::new(RwLock::new(db));
     let force_scan_flag = Arc::new(AtomicBool::new(false));
     let force_refresh_flag = Arc::new(AtomicBool::new(false));
+    let check_update_flag = Arc::new(AtomicBool::new(false));
 
     let overlay_state = Arc::new(Mutex::new(OverlayState {
         panel: None,
@@ -188,15 +190,30 @@ fn main() {
         primary_currency: cfg.primary_currency.clone(),
     }));
 
-    // Background price refresher thread (checks every 30s, refreshes every 2 hours or on F9)
+    // Background price refresher & F10 update thread
     {
         let db_ref = Arc::clone(&shared_db);
         let state_ref = Arc::clone(&overlay_state);
         let force_ref = Arc::clone(&force_refresh_flag);
+        let check_upd = Arc::clone(&check_update_flag);
         let cfg_clone = cfg.clone();
 
         thread::spawn(move || loop {
             thread::sleep(Duration::from_millis(500));
+            if check_upd.swap(false, Ordering::Relaxed) {
+                match updater::check_and_apply_update(&cfg_clone.update_repo, true) {
+                    Ok(true) => {
+                        overlay::request_overlay_quit();
+                        break;
+                    }
+                    Ok(false) => {
+                        println!("[Update] Ya tienes la última versión (v{}).", updater::CURRENT_VERSION);
+                    }
+                    Err(e) => {
+                        eprintln!("[Update] Error comprobando actualizaciones: {e}");
+                    }
+                }
+            }
             let forced = force_ref.swap(false, Ordering::Relaxed);
             let stale = db_ref
                 .read()
@@ -425,6 +442,7 @@ fn main() {
         state: overlay_state,
         force_scan_flag,
         force_refresh_flag,
+        check_update_flag,
         offset_x: cfg.overlay_offset_x,
     };
 

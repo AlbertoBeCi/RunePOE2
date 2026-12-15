@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_F7, VK_F9,
+    RegisterHotKey, UnregisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_F10, VK_F7, VK_F9,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetSystemMetrics,
@@ -24,10 +24,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub const WM_APP_UPDATE_OVERLAY: u32 = WM_APP + 1;
+pub const WM_APP_QUIT: u32 = WM_APP + 2;
 
 const HOTKEY_SCAN_NOW: i32 = 1;
 const HOTKEY_REFRESH_PRICES: i32 = 3;
 const HOTKEY_QUIT: i32 = 4;
+const HOTKEY_CHECK_UPDATE: i32 = 5;
 
 // Non-black color key so dark text/borders are never punched through
 const COLOR_KEY: u32 = 0x00030201; // BGR: R=1, G=2, B=3
@@ -48,6 +50,7 @@ pub struct OverlayShared {
     pub state: Arc<Mutex<OverlayState>>,
     pub force_scan_flag: Arc<std::sync::atomic::AtomicBool>,
     pub force_refresh_flag: Arc<std::sync::atomic::AtomicBool>,
+    pub check_update_flag: Arc<std::sync::atomic::AtomicBool>,
     pub offset_x: i32,
 }
 
@@ -103,6 +106,7 @@ pub fn run_overlay_loop(shared: OverlayShared, config: &Config) -> Result<(), St
             );
         }
         let _ = RegisterHotKey(hwnd, HOTKEY_REFRESH_PRICES, MOD_NOREPEAT, VK_F9.0 as u32);
+        let _ = RegisterHotKey(hwnd, HOTKEY_CHECK_UPDATE, MOD_NOREPEAT, VK_F10.0 as u32);
         let _ = RegisterHotKey(
             hwnd,
             HOTKEY_QUIT,
@@ -120,6 +124,7 @@ pub fn run_overlay_loop(shared: OverlayShared, config: &Config) -> Result<(), St
 
         let _ = UnregisterHotKey(hwnd, HOTKEY_SCAN_NOW);
         let _ = UnregisterHotKey(hwnd, HOTKEY_REFRESH_PRICES);
+        let _ = UnregisterHotKey(hwnd, HOTKEY_CHECK_UPDATE);
         let _ = UnregisterHotKey(hwnd, HOTKEY_QUIT);
     }
 
@@ -144,6 +149,22 @@ pub fn notify_overlay_update() {
     }
 }
 
+pub fn request_overlay_quit() {
+    if let Ok(guard) = OVERLAY_HWND.lock() {
+        if let Some(raw) = *guard {
+            let hwnd = HWND(raw as *mut _);
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    hwnd,
+                    WM_APP_QUIT,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -154,6 +175,10 @@ unsafe extern "system" fn wnd_proc(
         WM_APP_UPDATE_OVERLAY => {
             reposition_and_show(hwnd);
             let _ = InvalidateRect(hwnd, None, true);
+            LRESULT(0)
+        }
+        WM_APP_QUIT => {
+            PostQuitMessage(0);
             LRESULT(0)
         }
         WM_HOTKEY => {
@@ -172,6 +197,12 @@ unsafe extern "system" fn wnd_proc(
                                 .force_refresh_flag
                                 .store(true, std::sync::atomic::Ordering::Relaxed);
                             println!("[Hotkey F9] Actualizando precios desde poe.ninja...");
+                        }
+                        HOTKEY_CHECK_UPDATE => {
+                            shared
+                                .check_update_flag
+                                .store(true, std::sync::atomic::Ordering::Relaxed);
+                            println!("[Hotkey F10] Comprobando actualizaciones en GitHub...");
                         }
                         HOTKEY_QUIT => {
                             println!("[Hotkey Ctrl+Shift+Q] Cerrando RunePolle...");

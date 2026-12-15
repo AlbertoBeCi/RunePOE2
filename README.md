@@ -16,6 +16,7 @@ Programa nativo en **Rust** para Windows que analiza la pantalla buscando la ven
 ### Atajos globales
 - **`F7`**: Analiza la pantalla una sola vez y deja los precios **fijos** hasta que hagas clic en cualquier sitio o pulses `Esc` (en espera consume ~0% de CPU).
 - **`F9`**: Fuerza la actualización de precios desde `poe.ninja` en ese momento.
+- **`F10`**: Comprueba y descarga automáticamente actualizaciones desde GitHub.
 - **`Ctrl + Shift + Q`**: Cierra el programa.
 
 ### Comandos útiles

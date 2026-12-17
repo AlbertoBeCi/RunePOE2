@@ -15,15 +15,16 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, LoadCursorW, LoadIconW, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SetCursor, ShowWindow, HICON, IDC_HAND, WM_APP, WM_CLOSE,
-    WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WNDCLASSEXW,
-    WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, SW_SHOW,
+    PostQuitMessage, RegisterClassExW, SetCursor, ShowWindow, HICON, IDC_HAND, SW_SHOW, WM_APP,
+    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
+    WM_SETCURSOR, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 
 pub const WM_APP_UPDATE_GUI: u32 = WM_APP + 10;
 
-const WIN_W: i32 = 480;
-const WIN_H: i32 = 520;
+const WIN_W: i32 = 540;
+const WIN_H: i32 = 560;
+const RUMOURS_VISIBLE: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusKind {
@@ -64,11 +65,14 @@ pub struct GuiShared {
 static GUI_SHARED: Mutex<Option<GuiShared>> = Mutex::new(None);
 static GUI_HWND: Mutex<Option<isize>> = Mutex::new(None);
 static HOVER_BTN: Mutex<Option<usize>> = Mutex::new(None);
+static SHOW_RUMOURS: AtomicBool = AtomicBool::new(false);
+static RUMOURS_SCROLL: Mutex<usize> = Mutex::new(0);
 
-const BTN_RECTS: [(i32, i32, i32, i32, &str); 3] = [
-    (18, 160, 158, 198, "Escanear (F7)"),
-    (168, 160, 308, 198, "Precios (F9)"),
-    (318, 160, 458, 198, "Actualizar (F10)"),
+const BTN_RECTS: [(i32, i32, i32, i32, &str); 4] = [
+    (18, 160, 140, 198, "Escanear (F7)"),
+    (148, 160, 266, 198, "Precios (F9)"),
+    (274, 160, 396, 198, "Update (F10)"),
+    (404, 160, 506, 198, "Rumores"),
 ];
 
 fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
@@ -223,10 +227,32 @@ unsafe extern "system" fn gui_wnd_proc(
                             2 => {
                                 shared.check_update_flag.store(true, Ordering::Relaxed);
                             }
+                            3 => {
+                                let prev = SHOW_RUMOURS.fetch_xor(true, Ordering::Relaxed);
+                                if !prev {
+                                    *RUMOURS_SCROLL.lock().unwrap() = 0;
+                                }
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
                             _ => {}
                         }
                     }
                 }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            if SHOW_RUMOURS.load(Ordering::Relaxed) {
+                let delta = ((wparam.0 >> 16) as u16) as i16;
+                let total = crate::rumours::EXPEDITION_RUMOURS.len();
+                let max_scroll = total.saturating_sub(RUMOURS_VISIBLE);
+                let mut sc = RUMOURS_SCROLL.lock().unwrap();
+                if delta < 0 {
+                    *sc = (*sc + 2).min(max_scroll);
+                } else if delta > 0 {
+                    *sc = sc.saturating_sub(2);
+                }
+                let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
         }
@@ -416,10 +442,12 @@ unsafe fn paint_gui(hwnd: HWND) {
         draw_text_line(hdc, &st.status_text, 48, 111, cw - 30, 136);
 
         // Action buttons
+        let rumours_active = SHOW_RUMOURS.load(Ordering::Relaxed);
         SelectObject(hdc, font_bold);
         for (idx, &(l, t, r, b, label)) in BTN_RECTS.iter().enumerate() {
             let is_hover = hover == Some(idx);
-            let btn_bg = CreateSolidBrush(if is_hover {
+            let is_active = idx == 3 && rumours_active;
+            let btn_bg = CreateSolidBrush(if is_hover || is_active {
                 rgb(46, 40, 28)
             } else {
                 rgb(28, 32, 42)
@@ -427,7 +455,7 @@ unsafe fn paint_gui(hwnd: HWND) {
             let btn_pen = CreatePen(
                 PS_SOLID,
                 1,
-                if is_hover {
+                if is_hover || is_active {
                     rgb(220, 180, 90)
                 } else {
                     rgb(75, 82, 100)
@@ -443,16 +471,16 @@ unsafe fn paint_gui(hwnd: HWND) {
 
             SetTextColor(
                 hdc,
-                if is_hover {
+                if is_hover || is_active {
                     rgb(255, 225, 140)
                 } else {
                     rgb(230, 232, 240)
                 },
             );
-            draw_text_line(hdc, label, l + 12, t, r - 8, b);
+            draw_text_line(hdc, label, l + 10, t, r - 8, b);
         }
 
-        // Results / Activity panel
+        // Results / Activity / Rumours panel
         let panel_bg = CreateSolidBrush(rgb(20, 23, 30));
         let panel_pen = CreatePen(PS_SOLID, 1, rgb(45, 50, 64));
         let ob = SelectObject(hdc, panel_bg);
@@ -464,43 +492,106 @@ unsafe fn paint_gui(hwnd: HWND) {
         let _ = DeleteObject(panel_pen);
 
         let mut y = 222;
-        if !st.last_rows.is_empty() {
+        if rumours_active {
+            let list = crate::rumours::EXPEDITION_RUMOURS;
+            let total = list.len();
+            let scroll = (*RUMOURS_SCROLL.lock().unwrap()).min(total.saturating_sub(RUMOURS_VISIBLE));
+            let end = (scroll + RUMOURS_VISIBLE).min(total);
+
             SelectObject(hdc, font_bold);
             SetTextColor(hdc, rgb(235, 198, 115));
-            draw_text_line(hdc, "Último escaneo (Runeshape):", 30, y, cw - 30, y + 20);
-            y += 22;
+            draw_text_line(
+                hdc,
+                &format!(
+                    "Rumores Expedition 1.0 (Mejor -> Peor) [{}-{} de {} · rueda scroll]",
+                    scroll + 1,
+                    end,
+                    total
+                ),
+                30,
+                y,
+                cw - 30,
+                y + 20,
+            );
+            y += 24;
 
-            SelectObject(hdc, font_body);
-            for line in st.last_rows.iter().take(6) {
-                let is_best = line.contains("[BEST]");
-                SetTextColor(
+            for item in &list[scroll..end] {
+                let (tier_bg_col, tier_txt_col) = match item.tier {
+                    "S+" | "S" => (rgb(62, 50, 22), rgb(255, 220, 105)),
+                    "A" => (rgb(24, 52, 36), rgb(125, 235, 165)),
+                    "B" => (rgb(24, 42, 62), rgb(135, 200, 250)),
+                    _ => (rgb(38, 40, 48), rgb(165, 170, 185)),
+                };
+
+                let pill_bg = CreateSolidBrush(tier_bg_col);
+                let pill_pen = CreatePen(PS_SOLID, 1, tier_txt_col);
+                let ob = SelectObject(hdc, pill_bg);
+                let op = SelectObject(hdc, pill_pen);
+                let _ = RoundRect(hdc, 30, y + 2, 62, y + 22, 6, 6);
+                SelectObject(hdc, ob);
+                SelectObject(hdc, op);
+                let _ = DeleteObject(pill_bg);
+                let _ = DeleteObject(pill_pen);
+
+                SelectObject(hdc, font_bold);
+                SetTextColor(hdc, tier_txt_col);
+                draw_text_line(hdc, item.tier, 36, y + 1, 60, y + 22);
+
+                SetTextColor(hdc, rgb(232, 234, 240));
+                draw_text_line(
                     hdc,
-                    if is_best {
-                        rgb(255, 220, 110)
-                    } else {
-                        rgb(210, 215, 226)
-                    },
+                    &format!("\"{}\"  —  {}", item.rumour, item.zone),
+                    70,
+                    y,
+                    cw - 30,
+                    y + 20,
                 );
-                draw_text_line(hdc, line, 30, y, cw - 30, y + 18);
-                y += 19;
+
+                SelectObject(hdc, font_body);
+                SetTextColor(hdc, rgb(150, 158, 175));
+                draw_text_line(hdc, item.summary, 70, y + 20, cw - 30, y + 38);
+
+                y += 43;
             }
-            y += 8;
-        }
+        } else {
+            if !st.last_rows.is_empty() {
+                SelectObject(hdc, font_bold);
+                SetTextColor(hdc, rgb(235, 198, 115));
+                draw_text_line(hdc, "Último escaneo (Runeshape):", 30, y, cw - 30, y + 20);
+                y += 22;
 
-        if y < ch - 65 {
-            SelectObject(hdc, font_bold);
-            SetTextColor(hdc, rgb(160, 168, 184));
-            draw_text_line(hdc, "Actividad reciente:", 30, y, cw - 30, y + 20);
-            y += 22;
-
-            SelectObject(hdc, font_body);
-            SetTextColor(hdc, rgb(140, 148, 164));
-            for log in st.logs.iter().rev() {
-                if y + 18 > ch - 46 {
-                    break;
+                SelectObject(hdc, font_body);
+                for line in st.last_rows.iter().take(6) {
+                    let is_best = line.contains("[BEST]");
+                    SetTextColor(
+                        hdc,
+                        if is_best {
+                            rgb(255, 220, 110)
+                        } else {
+                            rgb(210, 215, 226)
+                        },
+                    );
+                    draw_text_line(hdc, line, 30, y, cw - 30, y + 18);
+                    y += 19;
                 }
-                draw_text_line(hdc, log, 30, y, cw - 30, y + 18);
-                y += 18;
+                y += 8;
+            }
+
+            if y < ch - 65 {
+                SelectObject(hdc, font_bold);
+                SetTextColor(hdc, rgb(160, 168, 184));
+                draw_text_line(hdc, "Actividad reciente:", 30, y, cw - 30, y + 20);
+                y += 22;
+
+                SelectObject(hdc, font_body);
+                SetTextColor(hdc, rgb(140, 148, 164));
+                for log in st.logs.iter().rev() {
+                    if y + 18 > ch - 46 {
+                        break;
+                    }
+                    draw_text_line(hdc, log, 30, y, cw - 30, y + 18);
+                    y += 18;
+                }
             }
         }
     }

@@ -7,6 +7,7 @@ mod ocr;
 mod overlay;
 mod parser;
 mod prices;
+mod rumours;
 mod runeshape_items;
 mod updater;
 

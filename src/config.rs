@@ -100,6 +100,9 @@ pub fn parse_vk(name: &str) -> Option<u32> {
         "F10" => Some(0x79),
         "F11" => Some(0x7A),
         "F12" => Some(0x7B),
+        "CTRL" | "CONTROL" => Some(0x11),
+        "ALT" => Some(0x12),
+        "SHIFT" => Some(0x10),
         "INSERT" => Some(0x2D),
         "DELETE" => Some(0x2E),
         "HOME" => Some(0x24),
@@ -131,6 +134,9 @@ pub fn vk_to_name(vk: u32) -> Option<String> {
         0x70..=0x7B => Some(format!("F{}", vk - 0x70 + 1)),
         0x41..=0x5A | 0x30..=0x39 => Some((vk as u8 as char).to_string()),
         0x60..=0x69 => Some(format!("Numpad{}", vk - 0x60)),
+        0x11 => Some("Ctrl".to_string()),
+        0x12 => Some("Alt".to_string()),
+        0x10 => Some("Shift".to_string()),
         0x2D => Some("Insert".to_string()),
         0x2E => Some("Delete".to_string()),
         0x24 => Some("Home".to_string()),
@@ -192,6 +198,55 @@ pub fn format_hotkey(ctrl: bool, alt: bool, shift: bool, vk: u32) -> Option<Stri
     Some(parts.join("+"))
 }
 
+pub fn is_solo_modifier_vk(vk: u32) -> bool {
+    matches!(vk, 0x10 | 0x11 | 0x12)
+}
+
+pub fn parse_gamepad_button(spec: &str) -> Option<u16> {
+    match spec.trim().to_ascii_uppercase().as_str() {
+        "PAD:UP" => Some(0x0001),
+        "PAD:DOWN" => Some(0x0002),
+        "PAD:LEFT" => Some(0x0004),
+        "PAD:RIGHT" => Some(0x0008),
+        "PAD:START" => Some(0x0010),
+        "PAD:BACK" => Some(0x0020),
+        "PAD:L3" => Some(0x0040),
+        "PAD:R3" => Some(0x0080),
+        "PAD:LB" => Some(0x0100),
+        "PAD:RB" => Some(0x0200),
+        "PAD:A" => Some(0x1000),
+        "PAD:B" => Some(0x2000),
+        "PAD:X" => Some(0x4000),
+        "PAD:Y" => Some(0x8000),
+        _ => None,
+    }
+}
+
+pub fn gamepad_button_to_name(mask: u16) -> Option<&'static str> {
+    const TABLE: &[(u16, &str)] = &[
+        (0x0080, "Pad:R3"),
+        (0x0040, "Pad:L3"),
+        (0x0020, "Pad:Back"),
+        (0x0010, "Pad:Start"),
+        (0x0100, "Pad:LB"),
+        (0x0200, "Pad:RB"),
+        (0x1000, "Pad:A"),
+        (0x2000, "Pad:B"),
+        (0x4000, "Pad:X"),
+        (0x8000, "Pad:Y"),
+        (0x0001, "Pad:Up"),
+        (0x0002, "Pad:Down"),
+        (0x0004, "Pad:Left"),
+        (0x0008, "Pad:Right"),
+    ];
+    for &(bit, name) in TABLE {
+        if (mask & bit) != 0 {
+            return Some(name);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,5 +280,20 @@ mod tests {
         let hk3 = parse_hotkey("Alt+D").expect("parse Alt+D");
         assert_eq!(hk3.modifiers, MOD_FLAG_ALT);
         assert_eq!(hk3.vk, b'D' as u32);
+
+        let solo_ctrl = parse_hotkey("Ctrl").expect("parse solo Ctrl");
+        assert_eq!(solo_ctrl.modifiers, 0);
+        assert!(is_solo_modifier_vk(solo_ctrl.vk));
+
+        let solo_alt = parse_hotkey("Alt").expect("parse solo Alt");
+        assert_eq!(solo_alt.modifiers, 0);
+        assert!(is_solo_modifier_vk(solo_alt.vk));
+
+        let solo_shift = parse_hotkey("Shift").expect("parse solo Shift");
+        assert_eq!(solo_shift.modifiers, 0);
+        assert!(is_solo_modifier_vk(solo_shift.vk));
+
+        assert_eq!(parse_gamepad_button("Pad:R3"), Some(0x0080));
+        assert_eq!(gamepad_button_to_name(0x0080), Some("Pad:R3"));
     }
 }

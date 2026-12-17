@@ -19,9 +19,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, LoadCursorW, LoadIconW, PostMessageW,
     PostQuitMessage, RegisterClassExW, SetCursor, ShowWindow, HICON, IDC_HAND, SW_SHOW, WM_APP,
-    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_PAINT, WM_SETCURSOR, WM_SYSKEYDOWN, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED,
-    WS_SYSMENU,
+    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_CAPTION,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 
 pub const WM_APP_UPDATE_GUI: u32 = WM_APP + 10;
@@ -81,6 +81,7 @@ static HOVER_BTN: Mutex<Option<usize>> = Mutex::new(None);
 static ACTIVE_TAB: Mutex<ActiveTab> = Mutex::new(ActiveTab::Main);
 static RUMOURS_SCROLL: Mutex<usize> = Mutex::new(0);
 static CAPTURING_SLOT: Mutex<Option<usize>> = Mutex::new(None);
+static PENDING_MOD_VK: Mutex<Option<u32>> = Mutex::new(None);
 
 const BTN_RECTS: [(i32, i32, i32, i32); 5] = [
     (18, 160, 144, 198),
@@ -207,10 +208,38 @@ fn hit_button(x: i32, y: i32) -> Option<usize> {
 }
 
 fn cancel_capture_if_active() {
+    *PENDING_MOD_VK.lock().unwrap() = None;
     let mut cap = CAPTURING_SLOT.lock().unwrap();
     if cap.is_some() {
         *cap = None;
         crate::overlay::notify_reload_hotkeys();
+    }
+}
+
+pub fn capturing_slot() -> Option<usize> {
+    *CAPTURING_SLOT.lock().unwrap()
+}
+
+pub fn complete_external_capture(name: String) {
+    let slot_opt = {
+        let mut cap = CAPTURING_SLOT.lock().unwrap();
+        let s = *cap;
+        *cap = None;
+        s
+    };
+    *PENDING_MOD_VK.lock().unwrap() = None;
+    if let Some(slot) = slot_opt {
+        apply_new_hotkey(slot, name);
+        notify_gui_update();
+    }
+}
+
+fn normalize_modifier_vk(vk: u32) -> Option<u32> {
+    match vk {
+        0xA2 | 0xA3 | 0x11 => Some(0x11), // Ctrl
+        0xA4 | 0xA5 | 0x12 => Some(0x12), // Alt
+        0xA0 | 0xA1 | 0x10 => Some(0x10), // Shift
+        _ => None,
     }
 }
 
@@ -396,10 +425,14 @@ unsafe extern "system" fn gui_wnd_proc(
             let slot_opt = *CAPTURING_SLOT.lock().unwrap();
             if let Some(slot) = slot_opt {
                 let vk = wparam.0 as u32;
-                // Ignore modifier-only presses so user can hold Ctrl / Alt / Shift + key
-                if matches!(vk, 0x10..=0x12 | 0xA0..=0xA5 | 0x5B..=0x5C) {
+                if let Some(mod_vk) = normalize_modifier_vk(vk) {
+                    *PENDING_MOD_VK.lock().unwrap() = Some(mod_vk);
                     return LRESULT(0);
                 }
+                if matches!(vk, 0x5B..=0x5C) {
+                    return LRESULT(0);
+                }
+                *PENDING_MOD_VK.lock().unwrap() = None;
                 if vk == 0x1B {
                     // Escape cancels capture
                     *CAPTURING_SLOT.lock().unwrap() = None;
@@ -430,6 +463,27 @@ unsafe extern "system" fn gui_wnd_proc(
                     }
                     let _ = InvalidateRect(hwnd, None, false);
                     return LRESULT(0);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_KEYUP | WM_SYSKEYUP => {
+            let slot_opt = *CAPTURING_SLOT.lock().unwrap();
+            if let Some(slot) = slot_opt {
+                if let Some(mod_vk) = normalize_modifier_vk(wparam.0 as u32) {
+                    let pending = *PENDING_MOD_VK.lock().unwrap();
+                    if pending == Some(mod_vk) {
+                        *PENDING_MOD_VK.lock().unwrap() = None;
+                        *CAPTURING_SLOT.lock().unwrap() = None;
+                        let name = match mod_vk {
+                            0x11 => "Ctrl",
+                            0x12 => "Alt",
+                            _ => "Shift",
+                        };
+                        apply_new_hotkey(slot, name.to_string());
+                        let _ = InvalidateRect(hwnd, None, false);
+                        return LRESULT(0);
+                    }
                 }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -711,7 +765,7 @@ unsafe fn paint_gui(hwnd: HWND) {
             SetTextColor(hdc, rgb(235, 198, 115));
             draw_text_line(
                 hdc,
-                "Configurar teclas globales (soporta Ctrl / Alt / Shift + tecla)",
+                "Configurar teclas (Teclado, Ctrl/Alt/Shift solos o botón de mando)",
                 30,
                 y,
                 cw - 30,

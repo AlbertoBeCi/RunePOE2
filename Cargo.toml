@@ -1,6 +1,6 @@
 [package]
 name = "runepolle"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2021"
 description = "PoE 2 Expedition Runeshape Combinations price overlay using poe.ninja and Windows OCR"
 
@@ -22,6 +22,7 @@ windows = { version = "0.58", features = [
     "Win32_System_WinRT",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_XboxController",
     "Win32_UI_HiDpi",
     "Graphics_Imaging",
     "Media_Ocr",

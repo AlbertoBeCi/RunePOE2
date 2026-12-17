@@ -1,4 +1,6 @@
-use crate::config::{parse_hotkey, Config, ParsedHotkey};
+use crate::config::{
+    is_solo_modifier_vk, parse_gamepad_button, parse_hotkey, Config, ParsedHotkey,
+};
 use crate::parser::DetectedPanel;
 use crate::prices::{format_price, format_unit_price};
 use std::sync::{Arc, Mutex};
@@ -232,58 +234,35 @@ unsafe fn register_action_hotkeys(hwnd: HWND, gui_state: &Arc<Mutex<crate::gui::
             })
     };
 
-    let hk_scan = parse_hotkey(&bindings.scan).unwrap_or(ParsedHotkey {
-        modifiers: 0,
-        vk: VK_F7.0 as u32,
-    });
-    let hk_refresh = parse_hotkey(&bindings.refresh).unwrap_or(ParsedHotkey {
-        modifiers: 0,
-        vk: VK_F9.0 as u32,
-    });
-    let hk_update = parse_hotkey(&bindings.update).unwrap_or(ParsedHotkey {
-        modifiers: 0,
-        vk: VK_F10.0 as u32,
-    });
+    let register_one = |id: i32, spec: &str, default_vk: u32| {
+        if parse_gamepad_button(spec).is_some() {
+            return;
+        }
+        let hk = parse_hotkey(spec).unwrap_or(ParsedHotkey {
+            modifiers: 0,
+            vk: default_vk,
+        });
+        if hk.modifiers == 0 && is_solo_modifier_vk(hk.vk) {
+            return;
+        }
+        if let Err(e) = RegisterHotKey(
+            hwnd,
+            id,
+            HOT_KEY_MODIFIERS(hk.modifiers) | MOD_NOREPEAT,
+            hk.vk,
+        ) {
+            crate::gui::set_status_and_log(
+                gui_state,
+                crate::gui::StatusKind::Error,
+                format!("{spec} ocupado por otro programa"),
+                Some(format!("Aviso: {spec} no disponible ({e})")),
+            );
+        }
+    };
 
-    if let Err(e) = RegisterHotKey(
-        hwnd,
-        HOTKEY_SCAN_NOW,
-        HOT_KEY_MODIFIERS(hk_scan.modifiers) | MOD_NOREPEAT,
-        hk_scan.vk,
-    ) {
-        crate::gui::set_status_and_log(
-            gui_state,
-            crate::gui::StatusKind::Error,
-            format!("{} ocupado por otro programa", bindings.scan),
-            Some(format!("Aviso: {} no disponible ({e})", bindings.scan)),
-        );
-    }
-    if let Err(e) = RegisterHotKey(
-        hwnd,
-        HOTKEY_REFRESH_PRICES,
-        HOT_KEY_MODIFIERS(hk_refresh.modifiers) | MOD_NOREPEAT,
-        hk_refresh.vk,
-    ) {
-        crate::gui::set_status_and_log(
-            gui_state,
-            crate::gui::StatusKind::Error,
-            format!("{} ocupado por otro programa", bindings.refresh),
-            Some(format!("Aviso: {} no disponible ({e})", bindings.refresh)),
-        );
-    }
-    if let Err(e) = RegisterHotKey(
-        hwnd,
-        HOTKEY_CHECK_UPDATE,
-        HOT_KEY_MODIFIERS(hk_update.modifiers) | MOD_NOREPEAT,
-        hk_update.vk,
-    ) {
-        crate::gui::set_status_and_log(
-            gui_state,
-            crate::gui::StatusKind::Error,
-            format!("{} ocupado por otro programa", bindings.update),
-            Some(format!("Aviso: {} no disponible ({e})", bindings.update)),
-        );
-    }
+    register_one(HOTKEY_SCAN_NOW, &bindings.scan, VK_F7.0 as u32);
+    register_one(HOTKEY_REFRESH_PRICES, &bindings.refresh, VK_F9.0 as u32);
+    register_one(HOTKEY_CHECK_UPDATE, &bindings.update, VK_F10.0 as u32);
 }
 
 unsafe extern "system" fn wnd_proc(

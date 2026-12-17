@@ -9,6 +9,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
 };
+use windows::Win32::UI::Input::XboxController::{XInputGetState, XINPUT_STATE};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetSystemMetrics, GetWindowTextW, SM_CXSCREEN, SM_CYSCREEN,
 };
@@ -25,13 +26,35 @@ pub fn enable_per_monitor_dpi() {
     }
 }
 
+pub fn modifier_states() -> (bool, bool, bool) {
+    unsafe {
+        let ctrl = (GetAsyncKeyState(0x11) as u16) & 0x8000 != 0;
+        let alt = (GetAsyncKeyState(0x12) as u16) & 0x8000 != 0;
+        let shift = (GetAsyncKeyState(0x10) as u16) & 0x8000 != 0;
+        (ctrl, alt, shift)
+    }
+}
+
+pub fn gamepad_buttons_mask() -> u16 {
+    let mut mask = 0u16;
+    unsafe {
+        for user_index in 0..4u32 {
+            let mut state = XINPUT_STATE::default();
+            if XInputGetState(user_index, &mut state) == 0 {
+                mask |= state.Gamepad.wButtons.0;
+            }
+        }
+    }
+    mask
+}
+
 pub fn is_dismiss_input_down() -> bool {
     unsafe {
         let l = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16) & 0x8000 != 0;
         let r = (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16) & 0x8000 != 0;
         let m = (GetAsyncKeyState(VK_MBUTTON.0 as i32) as u16) & 0x8000 != 0;
         let esc = (GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16) & 0x8000 != 0;
-        l || r || m || esc
+        l || r || m || esc || gamepad_buttons_mask() != 0
     }
 }
 

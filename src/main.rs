@@ -338,12 +338,15 @@ fn main() {
         });
     }
 
-    // On-demand screen capture + OCR scanner thread (only scans when F7 is pressed)
+    // On-demand screen capture + OCR scanner thread (only scans when hotkey/button is pressed)
     {
         let db_ref = Arc::clone(&shared_db);
         let state_ref = Arc::clone(&overlay_state);
         let gui_ref = Arc::clone(&gui_state);
         let force_scan = Arc::clone(&force_scan_flag);
+        let force_refresh = Arc::clone(&force_refresh_flag);
+        let check_update = Arc::clone(&check_update_flag);
+        let hotkeys_ref = Arc::clone(&hotkeys);
         let debug_ocr = cfg.debug_ocr;
         let primary_currency = cfg.primary_currency.clone();
 
@@ -352,8 +355,51 @@ fn main() {
             let mut pinned_until_click = false;
             let mut pinned_at = Instant::now();
             let mut prev_input_down = false;
+            let mut prev_mods = capture::modifier_states();
+            let mut prev_pad = capture::gamepad_buttons_mask();
 
             loop {
+                let cur_mods = capture::modifier_states();
+                let cur_pad = capture::gamepad_buttons_mask();
+                let newly_pad = cur_pad & !prev_pad;
+
+                if gui::capturing_slot().is_some() {
+                    if newly_pad != 0 {
+                        if let Some(name) = config::gamepad_button_to_name(newly_pad) {
+                            gui::complete_external_capture(name.to_string());
+                        }
+                    }
+                } else {
+                    let hk = hotkeys_ref.lock().unwrap().clone();
+                    let check_binding = |spec: &str, flag: &Arc<AtomicBool>| {
+                        if let Some(mask) = config::parse_gamepad_button(spec) {
+                            if (newly_pad & mask) != 0 {
+                                flag.store(true, Ordering::Relaxed);
+                            }
+                            return;
+                        }
+                        if let Some(parsed) = config::parse_hotkey(spec) {
+                            if parsed.modifiers == 0 && config::is_solo_modifier_vk(parsed.vk) {
+                                let fired = match parsed.vk {
+                                    0x11 => cur_mods.0 && !prev_mods.0 && !cur_mods.1 && !cur_mods.2,
+                                    0x12 => cur_mods.1 && !prev_mods.1 && !cur_mods.0 && !cur_mods.2,
+                                    0x10 => cur_mods.2 && !prev_mods.2 && !cur_mods.0 && !cur_mods.1,
+                                    _ => false,
+                                };
+                                if fired {
+                                    flag.store(true, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                    };
+                    check_binding(&hk.scan, &force_scan);
+                    check_binding(&hk.refresh, &force_refresh);
+                    check_binding(&hk.update, &check_update);
+                }
+
+                prev_mods = cur_mods;
+                prev_pad = cur_pad;
+
                 if pinned_until_click {
                     thread::sleep(Duration::from_millis(30));
                     if !force_scan.load(Ordering::Relaxed) {

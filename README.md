@@ -2,7 +2,7 @@
 
 Repositorio oficial: https://github.com/AlbertoBeCi/RunePOE2
 
-Programa nativo en **Rust** para Windows que analiza la pantalla buscando la ventana de **Runeshape Combinations** (Expedition) de *Path of Exile 2* y muestra los precios de `poe.ninja` superpuestos justo al lado de cada fila, con caché local actualizada cada **2 horas** y **auto-updater integrado** vía GitHub Releases.
+Programa nativo en **Rust** para Windows con **interfaz gráfica oscura**, icono propio, análisis en directo de **Runeshape Combinations** (Expedition) de *Path of Exile 2*, caché de `poe.ninja` cada **2 horas** y **auto-updater integrado** vía GitHub Releases.
 
 ## Requisitos
 - Windows 10 / 11 (usa **Windows OCR** nativo y Win32 GDI; no requiere instalar Tesseract ni dependencias externas).

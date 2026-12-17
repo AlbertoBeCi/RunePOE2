@@ -61,11 +61,18 @@ fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
 }
 
-pub fn run_overlay_loop(shared: OverlayShared, config: &Config) -> Result<(), String> {
+pub fn run_app_loop(
+    shared: OverlayShared,
+    gui_shared: crate::gui::GuiShared,
+    config: &Config,
+) -> Result<(), String> {
+    let gui_state_ref = Arc::clone(&gui_shared.state);
     {
         let mut guard = OVERLAY_SHARED.lock().unwrap();
         *guard = Some(shared);
     }
+
+    crate::gui::create_gui_window(gui_shared)?;
 
     unsafe {
         let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
@@ -102,8 +109,11 @@ pub fn run_overlay_loop(shared: OverlayShared, config: &Config) -> Result<(), St
             .map_err(|e| format!("SetLayeredWindowAttributes failed: {e}"))?;
 
         if let Err(e) = RegisterHotKey(hwnd, HOTKEY_SCAN_NOW, MOD_NOREPEAT, VK_F7.0 as u32) {
-            eprintln!(
-                "[Aviso] No se pudo registrar F7 ({e}). ¿Ya hay otro RunePolle abierto?"
+            crate::gui::set_status_and_log(
+                &gui_state_ref,
+                crate::gui::StatusKind::Error,
+                "F7 ocupado por otro programa",
+                Some(format!("Aviso: F7 no disponible ({e})")),
             );
         }
         let _ = RegisterHotKey(hwnd, HOTKEY_REFRESH_PRICES, MOD_NOREPEAT, VK_F9.0 as u32);

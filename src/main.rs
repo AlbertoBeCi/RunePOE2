@@ -1,5 +1,8 @@
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
 mod capture;
 mod config;
+mod gui;
 mod ocr;
 mod overlay;
 mod parser;
@@ -8,13 +11,16 @@ mod runeshape_items;
 mod updater;
 
 use crate::config::{cache_path, Config};
+use crate::gui::{set_status_and_log, GuiShared, GuiState, StatusKind};
 use crate::overlay::{notify_overlay_update, OverlayShared, OverlayState};
 use crate::prices::{format_price, format_unit_price, PriceDb};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
+use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 
 fn load_or_refresh_db(cfg: &Config, force: bool) -> Result<PriceDb, String> {
     let cpath = cache_path();
@@ -102,6 +108,15 @@ fn main() {
     let cfg = Config::load_or_create();
 
     let args: Vec<String> = std::env::args().collect();
+    let is_cli = args
+        .iter()
+        .any(|a| matches!(a.as_str(), "--check-update" | "--refresh-only" | "--test-image"));
+    if is_cli {
+        unsafe {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+
     if args.iter().any(|a| a == "--check-update") {
         println!(
             "RunePolle v{} — comprobando actualizaciones en {}...",
@@ -164,41 +179,59 @@ fn main() {
             std::process::exit(1);
         }
     };
-    println!(
-        "Versión: v{} | Última actualización: {}",
-        updater::CURRENT_VERSION,
-        db.updated_at_local_str(true)
-    );
-    println!(
-        "Liga: {} | {} ítems | 1 div = {:.1} ex",
-        db.cache.league,
-        db.cache.items.len(),
-        db.cache.rates.exalted_per_divine
-    );
-    println!("Atajos globales (modo bajo demanda, 0% CPU en espera):");
-    println!("  F7             -> Analizar pantalla y fijar precios hasta clic o Esc");
-    println!("  F9             -> Actualizar precios desde poe.ninja ahora");
-    println!("  F10            -> Comprobar y descargar actualizaciones ahora");
-    println!("  Ctrl+Shift+Q   -> Salir");
 
     let shared_db = Arc::new(RwLock::new(db));
     let force_scan_flag = Arc::new(AtomicBool::new(false));
     let force_refresh_flag = Arc::new(AtomicBool::new(false));
     let check_update_flag = Arc::new(AtomicBool::new(false));
 
+    let (init_league, init_age, init_updated_short, init_updated_full, init_count, init_rates) = {
+        let g = shared_db.read().unwrap();
+        (
+            g.cache.league.clone(),
+            g.age_label(),
+            g.updated_at_local_str(false),
+            g.updated_at_local_str(true),
+            g.cache.items.len(),
+            format!(
+                "1 div = {:.1} ex · {:.1} c",
+                g.cache.rates.exalted_per_divine, g.cache.rates.chaos_per_divine
+            ),
+        )
+    };
+
     let overlay_state = Arc::new(Mutex::new(OverlayState {
         panel: None,
-        league: shared_db.read().unwrap().cache.league.clone(),
-        cache_age: shared_db.read().unwrap().age_label(),
-        last_updated: shared_db.read().unwrap().updated_at_local_str(false),
+        league: init_league.clone(),
+        cache_age: init_age,
+        last_updated: init_updated_short,
         pinned: false,
         primary_currency: cfg.primary_currency.clone(),
+    }));
+
+    let mut init_logs = VecDeque::new();
+    init_logs.push_back(format!(
+        "Iniciado v{} ({init_count} ítems de Runeshape)",
+        updater::CURRENT_VERSION
+    ));
+    init_logs.push_back("Listo: pulsa F7 con Runeshape Combinations abierto".to_string());
+
+    let gui_state = Arc::new(Mutex::new(GuiState {
+        league: init_league,
+        item_count: init_count,
+        rates_text: init_rates,
+        last_updated: init_updated_full,
+        status_text: "Listo — pulsa F7 para escanear".to_string(),
+        status_kind: StatusKind::Ready,
+        last_rows: Vec::new(),
+        logs: init_logs,
     }));
 
     // Background price refresher & F10 update thread
     {
         let db_ref = Arc::clone(&shared_db);
         let state_ref = Arc::clone(&overlay_state);
+        let gui_ref = Arc::clone(&gui_state);
         let force_ref = Arc::clone(&force_refresh_flag);
         let check_upd = Arc::clone(&check_update_flag);
         let cfg_clone = cfg.clone();
@@ -206,16 +239,32 @@ fn main() {
         thread::spawn(move || loop {
             thread::sleep(Duration::from_millis(500));
             if check_upd.swap(false, Ordering::Relaxed) {
+                set_status_and_log(
+                    &gui_ref,
+                    StatusKind::Busy,
+                    "Comprobando actualizaciones en GitHub...",
+                    None,
+                );
                 match updater::check_and_apply_update(&cfg_clone.update_repo, true) {
                     Ok(true) => {
                         overlay::request_overlay_quit();
                         break;
                     }
                     Ok(false) => {
-                        println!("[Update] Ya tienes la última versión (v{}).", updater::CURRENT_VERSION);
+                        set_status_and_log(
+                            &gui_ref,
+                            StatusKind::Ready,
+                            format!("Ya tienes la última versión (v{})", updater::CURRENT_VERSION),
+                            Some(format!("Sin actualizaciones (v{} al día)", updater::CURRENT_VERSION)),
+                        );
                     }
                     Err(e) => {
-                        eprintln!("[Update] Error comprobando actualizaciones: {e}");
+                        set_status_and_log(
+                            &gui_ref,
+                            StatusKind::Error,
+                            "Error al comprobar actualización",
+                            Some(format!("Update error: {e}")),
+                        );
                     }
                 }
             }
@@ -226,6 +275,12 @@ fn main() {
                 .unwrap_or(true);
 
             if forced || stale {
+                set_status_and_log(
+                    &gui_ref,
+                    StatusKind::Busy,
+                    "Actualizando precios desde poe.ninja...",
+                    None,
+                );
                 match prices::fetch_and_save(&cfg_clone.league, &cache_path()) {
                     Ok(cache) => {
                         let new_db = PriceDb::from_cache(cache);
@@ -234,6 +289,11 @@ fn main() {
                         let age = new_db.age_label();
                         let updated_short = new_db.updated_at_local_str(false);
                         let updated_full = new_db.updated_at_local_str(true);
+                        let rates_text = format!(
+                            "1 div = {:.1} ex · {:.1} c",
+                            new_db.cache.rates.exalted_per_divine,
+                            new_db.cache.rates.chaos_per_divine
+                        );
                         if let Ok(mut w) = db_ref.write() {
                             *w = new_db;
                         }
@@ -242,14 +302,25 @@ fn main() {
                             st.cache_age = age;
                             st.last_updated = updated_short;
                         }
-                        println!(
-                            "[Precios] Actualizado: {count} ítems ({league}) | Versión: v{} | Última actualización: {updated_full}",
-                            updater::CURRENT_VERSION
-                        );
+                        if let Ok(mut gst) = gui_ref.lock() {
+                            gst.league = league.clone();
+                            gst.item_count = count;
+                            gst.rates_text = rates_text;
+                            gst.last_updated = updated_full.clone();
+                            gst.status_kind = StatusKind::Ready;
+                            gst.status_text = format!("Precios actualizados ({count} ítems)");
+                            gst.push_log(format!("Precios actualizados ({updated_full})"));
+                        }
+                        crate::gui::notify_gui_update();
                         notify_overlay_update();
                     }
                     Err(e) => {
-                        eprintln!("[Precios] Error en actualización automática: {e}");
+                        set_status_and_log(
+                            &gui_ref,
+                            StatusKind::Error,
+                            "Error al actualizar poe.ninja",
+                            Some(format!("Error poe.ninja: {e}")),
+                        );
                     }
                 }
             }
@@ -260,8 +331,10 @@ fn main() {
     {
         let db_ref = Arc::clone(&shared_db);
         let state_ref = Arc::clone(&overlay_state);
+        let gui_ref = Arc::clone(&gui_state);
         let force_scan = Arc::clone(&force_scan_flag);
         let debug_ocr = cfg.debug_ocr;
+        let primary_currency = cfg.primary_currency.clone();
 
         thread::spawn(move || {
             ocr::init_winrt();
@@ -284,6 +357,12 @@ fn main() {
                                 st.pinned = false;
                             }
                             notify_overlay_update();
+                            set_status_and_log(
+                                &gui_ref,
+                                StatusKind::Ready,
+                                "Overlay cerrado — pulsa F7 para escanear",
+                                None,
+                            );
                             prev_input_down = input_down;
                             continue;
                         }
@@ -299,6 +378,12 @@ fn main() {
 
                 // F7 pressed: clear any existing overlay first so it is not captured in OCR
                 force_scan.store(false, Ordering::Relaxed);
+                set_status_and_log(
+                    &gui_ref,
+                    StatusKind::Busy,
+                    "Analizando pantalla (OCR)...",
+                    None,
+                );
                 let was_visible = state_ref
                     .lock()
                     .map(|s| s.panel.is_some())
@@ -315,7 +400,12 @@ fn main() {
                 let cap = match capture::capture_primary_screen() {
                     Ok(c) => c,
                     Err(e) => {
-                        eprintln!("[Captura] Error: {e}");
+                        set_status_and_log(
+                            &gui_ref,
+                            StatusKind::Error,
+                            "Error al capturar pantalla",
+                            Some(format!("Captura error: {e}")),
+                        );
                         pinned_until_click = false;
                         continue;
                     }
@@ -324,7 +414,12 @@ fn main() {
                 let lines = match ocr::ocr_from_bgra(&cap.bgra, cap.width, cap.height) {
                     Ok(l) => l,
                     Err(e) => {
-                        eprintln!("[OCR] Error: {e}");
+                        set_status_and_log(
+                            &gui_ref,
+                            StatusKind::Error,
+                            "Error en Windows OCR",
+                            Some(format!("OCR error: {e}")),
+                        );
                         pinned_until_click = false;
                         continue;
                     }
@@ -349,7 +444,6 @@ fn main() {
                         let cb = (last_bottom + 240).min(cap.height as i32) as u32;
                         (cx, cy, cr, cb)
                     } else {
-                        // Fallback Pass 2 on left half of screen if Pass 1 missed the panel
                         (0, 0, (cap.width / 2).max(1), ((cap.height * 3) / 4).max(1))
                     };
 
@@ -424,13 +518,26 @@ fn main() {
                 };
 
                 if let Some(panel) = detected {
-                    println!(
-                        "[Scan] Detectadas {} filas (fijo hasta hacer clic o Esc):",
-                        panel.rows.len()
-                    );
-                    for r in &panel.rows {
-                        println!("  - {}x {} -> {:.1} ex", r.quantity, r.item_name, r.total_exalted);
-                    }
+                    let summary_rows: Vec<String> = panel
+                        .rows
+                        .iter()
+                        .map(|r| {
+                            let p = if r.has_price {
+                                format_price(
+                                    r.total_divine,
+                                    r.total_exalted,
+                                    r.total_chaos,
+                                    &primary_currency,
+                                )
+                            } else {
+                                "Sin precio".to_string()
+                            };
+                            let tag = if r.is_best { " [BEST]" } else { "" };
+                            format!("{}x {} -> {}{}", r.quantity, r.item_name, p, tag)
+                        })
+                        .collect();
+                    let n = panel.rows.len();
+
                     pinned_until_click = true;
                     pinned_at = Instant::now();
                     prev_input_down = capture::is_dismiss_input_down();
@@ -443,9 +550,22 @@ fn main() {
                         st.pinned = true;
                     }
                     notify_overlay_update();
+
+                    if let Ok(mut gst) = gui_ref.lock() {
+                        gst.last_rows = summary_rows;
+                        gst.status_kind = StatusKind::Ready;
+                        gst.status_text = format!("{n} filas detectadas (fijo hasta clic/Esc)");
+                        gst.push_log(format!("F7: detectadas {n} filas"));
+                    }
+                    crate::gui::notify_gui_update();
                 } else {
-                    println!("[Scan] No se detectó el panel Runeshape Combinations.");
                     pinned_until_click = false;
+                    set_status_and_log(
+                        &gui_ref,
+                        StatusKind::Error,
+                        "No se detectó Runeshape Combinations",
+                        Some("F7: panel no encontrado en pantalla".to_string()),
+                    );
                 }
             }
         });
@@ -453,14 +573,21 @@ fn main() {
 
     let shared = OverlayShared {
         state: overlay_state,
-        force_scan_flag,
-        force_refresh_flag,
-        check_update_flag,
+        force_scan_flag: Arc::clone(&force_scan_flag),
+        force_refresh_flag: Arc::clone(&force_refresh_flag),
+        check_update_flag: Arc::clone(&check_update_flag),
         offset_x: cfg.overlay_offset_x,
     };
 
-    if let Err(e) = overlay::run_overlay_loop(shared, &cfg) {
-        eprintln!("Error en overlay: {e}");
+    let gui_shared = GuiShared {
+        state: gui_state,
+        force_scan_flag,
+        force_refresh_flag,
+        check_update_flag,
+    };
+
+    if let Err(e) = overlay::run_app_loop(shared, gui_shared, &cfg) {
+        eprintln!("Error en UI/overlay: {e}");
         std::process::exit(1);
     }
 }

@@ -1,4 +1,4 @@
-use crate::config::{vk_to_name, Config};
+use crate::config::{format_hotkey, Config};
 use crate::overlay::HotkeyBindings;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +15,7 @@ use windows::Win32::Graphics::Gdi::{
     PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, LoadCursorW, LoadIconW, PostMessageW,
     PostQuitMessage, RegisterClassExW, SetCursor, ShowWindow, HICON, IDC_HAND, SW_SHOW, WM_APP,
@@ -395,6 +396,10 @@ unsafe extern "system" fn gui_wnd_proc(
             let slot_opt = *CAPTURING_SLOT.lock().unwrap();
             if let Some(slot) = slot_opt {
                 let vk = wparam.0 as u32;
+                // Ignore modifier-only presses so user can hold Ctrl / Alt / Shift + key
+                if matches!(vk, 0x10..=0x12 | 0xA0..=0xA5 | 0x5B..=0x5C) {
+                    return LRESULT(0);
+                }
                 if vk == 0x1B {
                     // Escape cancels capture
                     *CAPTURING_SLOT.lock().unwrap() = None;
@@ -402,9 +407,27 @@ unsafe extern "system" fn gui_wnd_proc(
                     let _ = InvalidateRect(hwnd, None, false);
                     return LRESULT(0);
                 }
-                if let Some(name) = vk_to_name(vk) {
+                let ctrl = (GetKeyState(0x11) as u16) & 0x8000 != 0;
+                let alt = (GetKeyState(0x12) as u16) & 0x8000 != 0;
+                let shift = (GetKeyState(0x10) as u16) & 0x8000 != 0;
+
+                if let Some(name) = format_hotkey(ctrl, alt, shift, vk) {
                     *CAPTURING_SLOT.lock().unwrap() = None;
-                    apply_new_hotkey(slot, name);
+                    if name.eq_ignore_ascii_case("Ctrl+Shift+Q") {
+                        if let Ok(guard) = GUI_SHARED.lock() {
+                            if let Some(shared) = guard.as_ref() {
+                                set_status_and_log(
+                                    &shared.state,
+                                    StatusKind::Error,
+                                    "Ctrl+Shift+Q está reservado para salir",
+                                    None,
+                                );
+                            }
+                        }
+                        crate::overlay::notify_reload_hotkeys();
+                    } else {
+                        apply_new_hotkey(slot, name);
+                    }
                     let _ = InvalidateRect(hwnd, None, false);
                     return LRESULT(0);
                 }
@@ -688,7 +711,7 @@ unsafe fn paint_gui(hwnd: HWND) {
             SetTextColor(hdc, rgb(235, 198, 115));
             draw_text_line(
                 hdc,
-                "Configurar teclas globales (F1-F12, A-Z, 0-9, Numpad, Insert...)",
+                "Configurar teclas globales (soporta Ctrl / Alt / Shift + tecla)",
                 30,
                 y,
                 cw - 30,
@@ -707,14 +730,14 @@ unsafe fn paint_gui(hwnd: HWND) {
 
                 SelectObject(hdc, font_body);
                 SetTextColor(hdc, rgb(225, 228, 236));
-                draw_text_line(hdc, title, 30, row_y, 260, bb);
+                draw_text_line(hdc, title, 30, row_y, 240, bb);
 
                 // Current key badge
                 let pill_bg = CreateSolidBrush(rgb(32, 36, 48));
                 let pill_pen = CreatePen(PS_SOLID, 1, rgb(95, 105, 128));
                 let ob = SelectObject(hdc, pill_bg);
                 let op = SelectObject(hdc, pill_pen);
-                let _ = RoundRect(hdc, 270, row_y + 2, 348, bb - 2, 6, 6);
+                let _ = RoundRect(hdc, 246, row_y + 2, 352, bb - 2, 6, 6);
                 SelectObject(hdc, ob);
                 SelectObject(hdc, op);
                 let _ = DeleteObject(pill_bg);
@@ -722,7 +745,7 @@ unsafe fn paint_gui(hwnd: HWND) {
 
                 SelectObject(hdc, font_bold);
                 SetTextColor(hdc, rgb(245, 215, 135));
-                draw_text_line(hdc, key_str, 282, row_y + 2, 344, bb - 2);
+                draw_text_line(hdc, key_str, 254, row_y + 2, 348, bb - 2);
 
                 // Change button
                 let is_cap = capturing_slot == Some(slot);

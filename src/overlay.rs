@@ -1,4 +1,4 @@
-use crate::config::{parse_vk, Config};
+use crate::config::{parse_hotkey, Config, ParsedHotkey};
 use crate::parser::DetectedPanel;
 use crate::prices::{format_price, format_unit_price};
 use std::sync::{Arc, Mutex};
@@ -13,7 +13,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_F10, VK_F7, VK_F9,
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+    VK_F10, VK_F7, VK_F9,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetSystemMetrics,
@@ -231,11 +232,25 @@ unsafe fn register_action_hotkeys(hwnd: HWND, gui_state: &Arc<Mutex<crate::gui::
             })
     };
 
-    let vk_scan = parse_vk(&bindings.scan).unwrap_or(VK_F7.0 as u32);
-    let vk_refresh = parse_vk(&bindings.refresh).unwrap_or(VK_F9.0 as u32);
-    let vk_update = parse_vk(&bindings.update).unwrap_or(VK_F10.0 as u32);
+    let hk_scan = parse_hotkey(&bindings.scan).unwrap_or(ParsedHotkey {
+        modifiers: 0,
+        vk: VK_F7.0 as u32,
+    });
+    let hk_refresh = parse_hotkey(&bindings.refresh).unwrap_or(ParsedHotkey {
+        modifiers: 0,
+        vk: VK_F9.0 as u32,
+    });
+    let hk_update = parse_hotkey(&bindings.update).unwrap_or(ParsedHotkey {
+        modifiers: 0,
+        vk: VK_F10.0 as u32,
+    });
 
-    if let Err(e) = RegisterHotKey(hwnd, HOTKEY_SCAN_NOW, MOD_NOREPEAT, vk_scan) {
+    if let Err(e) = RegisterHotKey(
+        hwnd,
+        HOTKEY_SCAN_NOW,
+        HOT_KEY_MODIFIERS(hk_scan.modifiers) | MOD_NOREPEAT,
+        hk_scan.vk,
+    ) {
         crate::gui::set_status_and_log(
             gui_state,
             crate::gui::StatusKind::Error,
@@ -243,7 +258,12 @@ unsafe fn register_action_hotkeys(hwnd: HWND, gui_state: &Arc<Mutex<crate::gui::
             Some(format!("Aviso: {} no disponible ({e})", bindings.scan)),
         );
     }
-    if let Err(e) = RegisterHotKey(hwnd, HOTKEY_REFRESH_PRICES, MOD_NOREPEAT, vk_refresh) {
+    if let Err(e) = RegisterHotKey(
+        hwnd,
+        HOTKEY_REFRESH_PRICES,
+        HOT_KEY_MODIFIERS(hk_refresh.modifiers) | MOD_NOREPEAT,
+        hk_refresh.vk,
+    ) {
         crate::gui::set_status_and_log(
             gui_state,
             crate::gui::StatusKind::Error,
@@ -251,7 +271,12 @@ unsafe fn register_action_hotkeys(hwnd: HWND, gui_state: &Arc<Mutex<crate::gui::
             Some(format!("Aviso: {} no disponible ({e})", bindings.refresh)),
         );
     }
-    if let Err(e) = RegisterHotKey(hwnd, HOTKEY_CHECK_UPDATE, MOD_NOREPEAT, vk_update) {
+    if let Err(e) = RegisterHotKey(
+        hwnd,
+        HOTKEY_CHECK_UPDATE,
+        HOT_KEY_MODIFIERS(hk_update.modifiers) | MOD_NOREPEAT,
+        hk_update.vk,
+    ) {
         crate::gui::set_status_and_log(
             gui_state,
             crate::gui::StatusKind::Error,

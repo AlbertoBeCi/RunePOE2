@@ -142,6 +142,56 @@ pub fn vk_to_name(vk: u32) -> Option<String> {
     }
 }
 
+pub const MOD_FLAG_ALT: u32 = 0x0001;
+pub const MOD_FLAG_CTRL: u32 = 0x0002;
+pub const MOD_FLAG_SHIFT: u32 = 0x0004;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParsedHotkey {
+    pub modifiers: u32,
+    pub vk: u32,
+}
+
+pub fn parse_hotkey(spec: &str) -> Option<ParsedHotkey> {
+    let parts: Vec<&str> = spec
+        .split('+')
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+
+    let mut modifiers = 0u32;
+    for &part in &parts[..parts.len() - 1] {
+        match part.to_ascii_uppercase().as_str() {
+            "CTRL" | "CONTROL" => modifiers |= MOD_FLAG_CTRL,
+            "ALT" => modifiers |= MOD_FLAG_ALT,
+            "SHIFT" => modifiers |= MOD_FLAG_SHIFT,
+            _ => return None,
+        }
+    }
+
+    let vk = parse_vk(parts[parts.len() - 1])?;
+    Some(ParsedHotkey { modifiers, vk })
+}
+
+pub fn format_hotkey(ctrl: bool, alt: bool, shift: bool, vk: u32) -> Option<String> {
+    let key = vk_to_name(vk)?;
+    let mut parts = Vec::new();
+    if ctrl {
+        parts.push("Ctrl");
+    }
+    if alt {
+        parts.push("Alt");
+    }
+    if shift {
+        parts.push("Shift");
+    }
+    parts.push(&key);
+    Some(parts.join("+"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,5 +208,22 @@ mod tests {
             assert_eq!(vk_to_name(vk).as_deref(), Some(name));
         }
         assert!(parse_vk("InvalidKey").is_none());
+
+        let hk = parse_hotkey("Ctrl+E").expect("parse Ctrl+E");
+        assert_eq!(hk.modifiers, MOD_FLAG_CTRL);
+        assert_eq!(hk.vk, b'E' as u32);
+        assert_eq!(format_hotkey(true, false, false, hk.vk).as_deref(), Some("Ctrl+E"));
+
+        let hk2 = parse_hotkey("Ctrl+Shift+F7").expect("parse Ctrl+Shift+F7");
+        assert_eq!(hk2.modifiers, MOD_FLAG_CTRL | MOD_FLAG_SHIFT);
+        assert_eq!(hk2.vk, 0x76);
+        assert_eq!(
+            format_hotkey(true, false, true, hk2.vk).as_deref(),
+            Some("Ctrl+Shift+F7")
+        );
+
+        let hk3 = parse_hotkey("Alt+D").expect("parse Alt+D");
+        assert_eq!(hk3.modifiers, MOD_FLAG_ALT);
+        assert_eq!(hk3.vk, b'D' as u32);
     }
 }

@@ -15,6 +15,9 @@ pub struct Config {
     pub debug_ocr: bool,
     pub auto_update: bool,
     pub update_repo: String,
+    pub hotkey_scan: String,
+    pub hotkey_refresh: String,
+    pub hotkey_update: String,
 }
 
 impl Default for Config {
@@ -30,6 +33,9 @@ impl Default for Config {
             debug_ocr: false,
             auto_update: true,
             update_repo: crate::updater::DEFAULT_REPO.to_string(),
+            hotkey_scan: "F7".to_string(),
+            hotkey_refresh: "F9".to_string(),
+            hotkey_update: "F10".to_string(),
         }
     }
 }
@@ -68,9 +74,89 @@ impl Config {
             }
         }
         let default_cfg = Self::default();
-        if let Ok(json) = serde_json::to_string_pretty(&default_cfg) {
-            let _ = fs::write(&path, json);
-        }
+        let _ = default_cfg.save();
         default_cfg
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("Error serializando config: {e}"))?;
+        fs::write(config_path(), json).map_err(|e| format!("Error guardando config.json: {e}"))
+    }
+}
+
+pub fn parse_vk(name: &str) -> Option<u32> {
+    let n = name.trim().to_ascii_uppercase();
+    match n.as_str() {
+        "F1" => Some(0x70),
+        "F2" => Some(0x71),
+        "F3" => Some(0x72),
+        "F4" => Some(0x73),
+        "F5" => Some(0x74),
+        "F6" => Some(0x75),
+        "F7" => Some(0x76),
+        "F8" => Some(0x77),
+        "F9" => Some(0x78),
+        "F10" => Some(0x79),
+        "F11" => Some(0x7A),
+        "F12" => Some(0x7B),
+        "INSERT" => Some(0x2D),
+        "DELETE" => Some(0x2E),
+        "HOME" => Some(0x24),
+        "END" => Some(0x23),
+        "PAGEUP" => Some(0x21),
+        "PAGEDOWN" => Some(0x22),
+        "PAUSE" => Some(0x13),
+        _ => {
+            if let Some(rest) = n.strip_prefix("NUMPAD") {
+                if let Ok(d) = rest.parse::<u32>() {
+                    if d <= 9 {
+                        return Some(0x60 + d);
+                    }
+                }
+            }
+            if n.len() == 1 {
+                let b = n.as_bytes()[0];
+                if b.is_ascii_uppercase() || b.is_ascii_digit() {
+                    return Some(b as u32);
+                }
+            }
+            None
+        }
+    }
+}
+
+pub fn vk_to_name(vk: u32) -> Option<String> {
+    match vk {
+        0x70..=0x7B => Some(format!("F{}", vk - 0x70 + 1)),
+        0x41..=0x5A | 0x30..=0x39 => Some((vk as u8 as char).to_string()),
+        0x60..=0x69 => Some(format!("Numpad{}", vk - 0x60)),
+        0x2D => Some("Insert".to_string()),
+        0x2E => Some("Delete".to_string()),
+        0x24 => Some("Home".to_string()),
+        0x23 => Some("End".to_string()),
+        0x21 => Some("PageUp".to_string()),
+        0x22 => Some("PageDown".to_string()),
+        0x13 => Some("Pause".to_string()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_vk_round_trip_and_defaults() {
+        let cfg = Config::default();
+        assert_eq!(cfg.hotkey_scan, "F7");
+        assert_eq!(cfg.hotkey_refresh, "F9");
+        assert_eq!(cfg.hotkey_update, "F10");
+
+        for name in ["F1", "F7", "F12", "K", "5", "Numpad4", "Insert", "Home"] {
+            let vk = parse_vk(name).expect("should parse vk");
+            assert_eq!(vk_to_name(vk).as_deref(), Some(name));
+        }
+        assert!(parse_vk("InvalidKey").is_none());
     }
 }

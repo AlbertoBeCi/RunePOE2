@@ -13,7 +13,7 @@ mod updater;
 
 use crate::config::{cache_path, Config};
 use crate::gui::{set_status_and_log, GuiShared, GuiState, StatusKind};
-use crate::overlay::{notify_overlay_update, OverlayShared, OverlayState};
+use crate::overlay::{notify_overlay_update, HotkeyBindings, OverlayShared, OverlayState};
 use crate::prices::{format_price, format_unit_price, PriceDb};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -215,18 +215,28 @@ fn main() {
         "Iniciado v{} ({init_count} ítems de Runeshape)",
         updater::CURRENT_VERSION
     ));
-    init_logs.push_back("Listo: pulsa F7 con Runeshape Combinations abierto".to_string());
+    init_logs.push_back(format!(
+        "Listo: pulsa {} con Runeshape Combinations abierto",
+        cfg.hotkey_scan
+    ));
 
     let gui_state = Arc::new(Mutex::new(GuiState {
         league: init_league,
         item_count: init_count,
         rates_text: init_rates,
         last_updated: init_updated_full,
-        status_text: "Listo — pulsa F7 para escanear".to_string(),
+        status_text: format!("Listo — pulsa {} para escanear", cfg.hotkey_scan),
         status_kind: StatusKind::Ready,
         last_rows: Vec::new(),
         logs: init_logs,
     }));
+
+    let hotkeys = Arc::new(Mutex::new(HotkeyBindings {
+        scan: cfg.hotkey_scan.clone(),
+        refresh: cfg.hotkey_refresh.clone(),
+        update: cfg.hotkey_update.clone(),
+    }));
+    let shared_cfg = Arc::new(Mutex::new(cfg.clone()));
 
     // Background price refresher & F10 update thread
     {
@@ -577,6 +587,7 @@ fn main() {
         force_scan_flag: Arc::clone(&force_scan_flag),
         force_refresh_flag: Arc::clone(&force_refresh_flag),
         check_update_flag: Arc::clone(&check_update_flag),
+        hotkeys: Arc::clone(&hotkeys),
         offset_x: cfg.overlay_offset_x,
     };
 
@@ -585,6 +596,8 @@ fn main() {
         force_scan_flag,
         force_refresh_flag,
         check_update_flag,
+        hotkeys,
+        config: shared_cfg,
     };
 
     if let Err(e) = overlay::run_app_loop(shared, gui_shared, &cfg) {

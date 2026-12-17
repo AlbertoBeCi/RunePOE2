@@ -1,4 +1,4 @@
-use crate::config::Config;
+use crate::config::{parse_vk, Config};
 use crate::parser::DetectedPanel;
 use crate::prices::{format_price, format_unit_price};
 use std::sync::{Arc, Mutex};
@@ -25,6 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 pub const WM_APP_UPDATE_OVERLAY: u32 = WM_APP + 1;
 pub const WM_APP_QUIT: u32 = WM_APP + 2;
+pub const WM_APP_RELOAD_HOTKEYS: u32 = WM_APP + 3;
+pub const WM_APP_SUSPEND_HOTKEYS: u32 = WM_APP + 4;
 
 const HOTKEY_SCAN_NOW: i32 = 1;
 const HOTKEY_REFRESH_PRICES: i32 = 3;
@@ -46,16 +48,25 @@ pub struct OverlayState {
     pub primary_currency: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct HotkeyBindings {
+    pub scan: String,
+    pub refresh: String,
+    pub update: String,
+}
+
 #[derive(Clone)]
 pub struct OverlayShared {
     pub state: Arc<Mutex<OverlayState>>,
     pub force_scan_flag: Arc<std::sync::atomic::AtomicBool>,
     pub force_refresh_flag: Arc<std::sync::atomic::AtomicBool>,
     pub check_update_flag: Arc<std::sync::atomic::AtomicBool>,
+    pub hotkeys: Arc<Mutex<HotkeyBindings>>,
     pub offset_x: i32,
 }
 
 static OVERLAY_SHARED: Mutex<Option<OverlayShared>> = Mutex::new(None);
+static GUI_STATE_REF: Mutex<Option<Arc<Mutex<crate::gui::GuiState>>>> = Mutex::new(None);
 
 fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
@@ -67,6 +78,7 @@ pub fn run_app_loop(
     config: &Config,
 ) -> Result<(), String> {
     let gui_state_ref = Arc::clone(&gui_shared.state);
+    *GUI_STATE_REF.lock().unwrap() = Some(Arc::clone(&gui_state_ref));
     {
         let mut guard = OVERLAY_SHARED.lock().unwrap();
         *guard = Some(shared);
@@ -108,16 +120,7 @@ pub fn run_app_loop(
         SetLayeredWindowAttributes(hwnd, COLORREF(COLOR_KEY), config.overlay_alpha, LWA_COLORKEY | LWA_ALPHA)
             .map_err(|e| format!("SetLayeredWindowAttributes failed: {e}"))?;
 
-        if let Err(e) = RegisterHotKey(hwnd, HOTKEY_SCAN_NOW, MOD_NOREPEAT, VK_F7.0 as u32) {
-            crate::gui::set_status_and_log(
-                &gui_state_ref,
-                crate::gui::StatusKind::Error,
-                "F7 ocupado por otro programa",
-                Some(format!("Aviso: F7 no disponible ({e})")),
-            );
-        }
-        let _ = RegisterHotKey(hwnd, HOTKEY_REFRESH_PRICES, MOD_NOREPEAT, VK_F9.0 as u32);
-        let _ = RegisterHotKey(hwnd, HOTKEY_CHECK_UPDATE, MOD_NOREPEAT, VK_F10.0 as u32);
+        register_action_hotkeys(hwnd, &gui_state_ref);
         let _ = RegisterHotKey(
             hwnd,
             HOTKEY_QUIT,
@@ -176,6 +179,88 @@ pub fn request_overlay_quit() {
     }
 }
 
+pub fn notify_reload_hotkeys() {
+    if let Ok(guard) = OVERLAY_HWND.lock() {
+        if let Some(raw) = *guard {
+            let hwnd = HWND(raw as *mut _);
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    hwnd,
+                    WM_APP_RELOAD_HOTKEYS,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+}
+
+pub fn notify_suspend_hotkeys() {
+    if let Ok(guard) = OVERLAY_HWND.lock() {
+        if let Some(raw) = *guard {
+            let hwnd = HWND(raw as *mut _);
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    hwnd,
+                    WM_APP_SUSPEND_HOTKEYS,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+}
+
+unsafe fn unregister_action_hotkeys(hwnd: HWND) {
+    let _ = UnregisterHotKey(hwnd, HOTKEY_SCAN_NOW);
+    let _ = UnregisterHotKey(hwnd, HOTKEY_REFRESH_PRICES);
+    let _ = UnregisterHotKey(hwnd, HOTKEY_CHECK_UPDATE);
+}
+
+unsafe fn register_action_hotkeys(hwnd: HWND, gui_state: &Arc<Mutex<crate::gui::GuiState>>) {
+    unregister_action_hotkeys(hwnd);
+    let bindings = {
+        let guard = OVERLAY_SHARED.lock().unwrap();
+        guard
+            .as_ref()
+            .and_then(|s| s.hotkeys.lock().ok().map(|b| b.clone()))
+            .unwrap_or(HotkeyBindings {
+                scan: "F7".to_string(),
+                refresh: "F9".to_string(),
+                update: "F10".to_string(),
+            })
+    };
+
+    let vk_scan = parse_vk(&bindings.scan).unwrap_or(VK_F7.0 as u32);
+    let vk_refresh = parse_vk(&bindings.refresh).unwrap_or(VK_F9.0 as u32);
+    let vk_update = parse_vk(&bindings.update).unwrap_or(VK_F10.0 as u32);
+
+    if let Err(e) = RegisterHotKey(hwnd, HOTKEY_SCAN_NOW, MOD_NOREPEAT, vk_scan) {
+        crate::gui::set_status_and_log(
+            gui_state,
+            crate::gui::StatusKind::Error,
+            format!("{} ocupado por otro programa", bindings.scan),
+            Some(format!("Aviso: {} no disponible ({e})", bindings.scan)),
+        );
+    }
+    if let Err(e) = RegisterHotKey(hwnd, HOTKEY_REFRESH_PRICES, MOD_NOREPEAT, vk_refresh) {
+        crate::gui::set_status_and_log(
+            gui_state,
+            crate::gui::StatusKind::Error,
+            format!("{} ocupado por otro programa", bindings.refresh),
+            Some(format!("Aviso: {} no disponible ({e})", bindings.refresh)),
+        );
+    }
+    if let Err(e) = RegisterHotKey(hwnd, HOTKEY_CHECK_UPDATE, MOD_NOREPEAT, vk_update) {
+        crate::gui::set_status_and_log(
+            gui_state,
+            crate::gui::StatusKind::Error,
+            format!("{} ocupado por otro programa", bindings.update),
+            Some(format!("Aviso: {} no disponible ({e})", bindings.update)),
+        );
+    }
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -186,6 +271,18 @@ unsafe extern "system" fn wnd_proc(
         WM_APP_UPDATE_OVERLAY => {
             reposition_and_show(hwnd);
             let _ = InvalidateRect(hwnd, None, true);
+            LRESULT(0)
+        }
+        WM_APP_RELOAD_HOTKEYS => {
+            if let Ok(guard) = GUI_STATE_REF.lock() {
+                if let Some(gs) = guard.as_ref() {
+                    register_action_hotkeys(hwnd, gs);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_APP_SUSPEND_HOTKEYS => {
+            unregister_action_hotkeys(hwnd);
             LRESULT(0)
         }
         WM_APP_QUIT => {

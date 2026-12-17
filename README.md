@@ -26,6 +26,7 @@ Descarga `runepolle.exe` desde la [última release](https://github.com/AlbertoBe
 - **`F9` (`Precios`)**: Fuerza la actualización de precios desde `poe.ninja` en ese momento.
 - **`F10` (`Update`)**: Comprueba y descarga automáticamente actualizaciones desde GitHub.
 - **`Rumores`**: Muestra en la interfaz los 20 rumores de Expedition (*Uncharted Waters*) de PoE 2 `1.0` ordenados de mejor (`S+`) a peor (`C`) con scroll con la rueda del ratón.
+- **`Teclas`**: Permite cambiar las teclas globales (`F7`, `F9`, `F10`) al instante y guardarlas en `config.json` (o restaurarlas por defecto).
 - **`Ctrl + Shift + Q`**: Cierra el programa.
 
 ### Comandos útiles (opcional desde terminal)

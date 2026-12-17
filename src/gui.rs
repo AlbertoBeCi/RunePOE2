@@ -1,3 +1,5 @@
+use crate::config::{vk_to_name, Config};
+use crate::overlay::HotkeyBindings;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,15 +18,23 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, LoadCursorW, LoadIconW, PostMessageW,
     PostQuitMessage, RegisterClassExW, SetCursor, ShowWindow, HICON, IDC_HAND, SW_SHOW, WM_APP,
-    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-    WM_SETCURSOR, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_SETCURSOR, WM_SYSKEYDOWN, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    WS_SYSMENU,
 };
 
 pub const WM_APP_UPDATE_GUI: u32 = WM_APP + 10;
 
-const WIN_W: i32 = 540;
+const WIN_W: i32 = 590;
 const WIN_H: i32 = 560;
 const RUMOURS_VISIBLE: usize = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveTab {
+    Main,
+    Rumours,
+    Hotkeys,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusKind {
@@ -60,20 +70,31 @@ pub struct GuiShared {
     pub force_scan_flag: Arc<AtomicBool>,
     pub force_refresh_flag: Arc<AtomicBool>,
     pub check_update_flag: Arc<AtomicBool>,
+    pub hotkeys: Arc<Mutex<HotkeyBindings>>,
+    pub config: Arc<Mutex<Config>>,
 }
 
 static GUI_SHARED: Mutex<Option<GuiShared>> = Mutex::new(None);
 static GUI_HWND: Mutex<Option<isize>> = Mutex::new(None);
 static HOVER_BTN: Mutex<Option<usize>> = Mutex::new(None);
-static SHOW_RUMOURS: AtomicBool = AtomicBool::new(false);
+static ACTIVE_TAB: Mutex<ActiveTab> = Mutex::new(ActiveTab::Main);
 static RUMOURS_SCROLL: Mutex<usize> = Mutex::new(0);
+static CAPTURING_SLOT: Mutex<Option<usize>> = Mutex::new(None);
 
-const BTN_RECTS: [(i32, i32, i32, i32, &str); 4] = [
-    (18, 160, 140, 198, "Escanear (F7)"),
-    (148, 160, 266, 198, "Precios (F9)"),
-    (274, 160, 396, 198, "Update (F10)"),
-    (404, 160, 506, 198, "Rumores"),
+const BTN_RECTS: [(i32, i32, i32, i32); 5] = [
+    (18, 160, 144, 198),
+    (152, 160, 274, 198),
+    (282, 160, 404, 198),
+    (412, 160, 488, 198),
+    (496, 160, 566, 198),
 ];
+
+const HOTKEY_CHANGE_RECTS: [(i32, i32, i32, i32); 3] = [
+    (360, 256, 540, 290),
+    (360, 304, 540, 338),
+    (360, 352, 540, 386),
+];
+const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (30, 410, 290, 444);
 
 fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
@@ -165,12 +186,92 @@ pub fn create_gui_window(shared: GuiShared) -> Result<(), String> {
 }
 
 fn hit_button(x: i32, y: i32) -> Option<usize> {
-    for (idx, &(l, t, r, b, _)) in BTN_RECTS.iter().enumerate() {
+    for (idx, &(l, t, r, b)) in BTN_RECTS.iter().enumerate() {
         if x >= l && x <= r && y >= t && y <= b {
             return Some(idx);
         }
     }
+    if *ACTIVE_TAB.lock().unwrap() == ActiveTab::Hotkeys {
+        for (idx, &(l, t, r, b)) in HOTKEY_CHANGE_RECTS.iter().enumerate() {
+            if x >= l && x <= r && y >= t && y <= b {
+                return Some(10 + idx);
+            }
+        }
+        let (rl, rt, rr, rb) = HOTKEY_RESET_RECT;
+        if x >= rl && x <= rr && y >= rt && y <= rb {
+            return Some(20);
+        }
+    }
     None
+}
+
+fn cancel_capture_if_active() {
+    let mut cap = CAPTURING_SLOT.lock().unwrap();
+    if cap.is_some() {
+        *cap = None;
+        crate::overlay::notify_reload_hotkeys();
+    }
+}
+
+fn apply_new_hotkey(slot: usize, key_name: String) {
+    let shared_opt = GUI_SHARED.lock().unwrap().clone();
+    let Some(shared) = shared_opt else {
+        return;
+    };
+
+    let duplicate = {
+        let hk = shared.hotkeys.lock().unwrap();
+        let others = match slot {
+            0 => [&hk.refresh, &hk.update],
+            1 => [&hk.scan, &hk.update],
+            _ => [&hk.scan, &hk.refresh],
+        };
+        others
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(&key_name))
+    };
+
+    if duplicate {
+        set_status_and_log(
+            &shared.state,
+            StatusKind::Error,
+            format!("La tecla {key_name} ya está en uso"),
+            Some(format!("Tecla {key_name} duplicada — elige otra")),
+        );
+        crate::overlay::notify_reload_hotkeys();
+        return;
+    }
+
+    {
+        let mut hk = shared.hotkeys.lock().unwrap();
+        match slot {
+            0 => hk.scan = key_name.clone(),
+            1 => hk.refresh = key_name.clone(),
+            _ => hk.update = key_name.clone(),
+        }
+    }
+    {
+        let mut cfg = shared.config.lock().unwrap();
+        match slot {
+            0 => cfg.hotkey_scan = key_name.clone(),
+            1 => cfg.hotkey_refresh = key_name.clone(),
+            _ => cfg.hotkey_update = key_name.clone(),
+        }
+        let _ = cfg.save();
+    }
+    crate::overlay::notify_reload_hotkeys();
+
+    let action = match slot {
+        0 => "Escanear",
+        1 => "Precios",
+        _ => "Actualizar",
+    };
+    set_status_and_log(
+        &shared.state,
+        StatusKind::Ready,
+        format!("{action} asignado a {key_name}"),
+        Some(format!("Tecla {action} -> {key_name}")),
+    );
 }
 
 unsafe extern "system" fn gui_wnd_proc(
@@ -219,30 +320,99 @@ unsafe extern "system" fn gui_wnd_proc(
                     if let Some(shared) = guard.as_ref() {
                         match idx {
                             0 => {
+                                cancel_capture_if_active();
                                 shared.force_scan_flag.store(true, Ordering::Relaxed);
                             }
                             1 => {
+                                cancel_capture_if_active();
                                 shared.force_refresh_flag.store(true, Ordering::Relaxed);
                             }
                             2 => {
+                                cancel_capture_if_active();
                                 shared.check_update_flag.store(true, Ordering::Relaxed);
                             }
                             3 => {
-                                let prev = SHOW_RUMOURS.fetch_xor(true, Ordering::Relaxed);
-                                if !prev {
+                                cancel_capture_if_active();
+                                let mut tab = ACTIVE_TAB.lock().unwrap();
+                                *tab = if *tab == ActiveTab::Rumours {
+                                    ActiveTab::Main
+                                } else {
                                     *RUMOURS_SCROLL.lock().unwrap() = 0;
-                                }
+                                    ActiveTab::Rumours
+                                };
                                 let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            4 => {
+                                cancel_capture_if_active();
+                                let mut tab = ACTIVE_TAB.lock().unwrap();
+                                *tab = if *tab == ActiveTab::Hotkeys {
+                                    ActiveTab::Main
+                                } else {
+                                    ActiveTab::Hotkeys
+                                };
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            10..=12 => {
+                                let slot = idx - 10;
+                                *CAPTURING_SLOT.lock().unwrap() = Some(slot);
+                                crate::overlay::notify_suspend_hotkeys();
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            20 => {
+                                cancel_capture_if_active();
+                                {
+                                    let mut hk = shared.hotkeys.lock().unwrap();
+                                    hk.scan = "F7".to_string();
+                                    hk.refresh = "F9".to_string();
+                                    hk.update = "F10".to_string();
+                                }
+                                {
+                                    let mut cfg = shared.config.lock().unwrap();
+                                    cfg.hotkey_scan = "F7".to_string();
+                                    cfg.hotkey_refresh = "F9".to_string();
+                                    cfg.hotkey_update = "F10".to_string();
+                                    let _ = cfg.save();
+                                }
+                                crate::overlay::notify_reload_hotkeys();
+                                set_status_and_log(
+                                    &shared.state,
+                                    StatusKind::Ready,
+                                    "Teclas restauradas (F7 / F9 / F10)",
+                                    Some("Teclas restauradas por defecto".to_string()),
+                                );
                             }
                             _ => {}
                         }
                     }
                 }
+            } else {
+                cancel_capture_if_active();
+                let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
         }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let slot_opt = *CAPTURING_SLOT.lock().unwrap();
+            if let Some(slot) = slot_opt {
+                let vk = wparam.0 as u32;
+                if vk == 0x1B {
+                    // Escape cancels capture
+                    *CAPTURING_SLOT.lock().unwrap() = None;
+                    crate::overlay::notify_reload_hotkeys();
+                    let _ = InvalidateRect(hwnd, None, false);
+                    return LRESULT(0);
+                }
+                if let Some(name) = vk_to_name(vk) {
+                    *CAPTURING_SLOT.lock().unwrap() = None;
+                    apply_new_hotkey(slot, name);
+                    let _ = InvalidateRect(hwnd, None, false);
+                    return LRESULT(0);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_MOUSEWHEEL => {
-            if SHOW_RUMOURS.load(Ordering::Relaxed) {
+            if *ACTIVE_TAB.lock().unwrap() == ActiveTab::Rumours {
                 let delta = ((wparam.0 >> 16) as u16) as i16;
                 let total = crate::rumours::EXPEDITION_RUMOURS.len();
                 let max_scroll = total.saturating_sub(RUMOURS_VISIBLE);
@@ -442,11 +612,32 @@ unsafe fn paint_gui(hwnd: HWND) {
         draw_text_line(hdc, &st.status_text, 48, 111, cw - 30, 136);
 
         // Action buttons
-        let rumours_active = SHOW_RUMOURS.load(Ordering::Relaxed);
+        let active_tab = *ACTIVE_TAB.lock().unwrap();
+        let capturing_slot = *CAPTURING_SLOT.lock().unwrap();
+        let hk = {
+            let guard = GUI_SHARED.lock().unwrap();
+            guard
+                .as_ref()
+                .and_then(|s| s.hotkeys.lock().ok().map(|b| b.clone()))
+                .unwrap_or(HotkeyBindings {
+                    scan: "F7".to_string(),
+                    refresh: "F9".to_string(),
+                    update: "F10".to_string(),
+                })
+        };
+        let btn_labels = [
+            format!("Escanear ({})", hk.scan),
+            format!("Precios ({})", hk.refresh),
+            format!("Update ({})", hk.update),
+            "Rumores".to_string(),
+            "Teclas".to_string(),
+        ];
+
         SelectObject(hdc, font_bold);
-        for (idx, &(l, t, r, b, label)) in BTN_RECTS.iter().enumerate() {
+        for (idx, &(l, t, r, b)) in BTN_RECTS.iter().enumerate() {
             let is_hover = hover == Some(idx);
-            let is_active = idx == 3 && rumours_active;
+            let is_active = (idx == 3 && active_tab == ActiveTab::Rumours)
+                || (idx == 4 && active_tab == ActiveTab::Hotkeys);
             let btn_bg = CreateSolidBrush(if is_hover || is_active {
                 rgb(46, 40, 28)
             } else {
@@ -477,10 +668,10 @@ unsafe fn paint_gui(hwnd: HWND) {
                     rgb(230, 232, 240)
                 },
             );
-            draw_text_line(hdc, label, l + 10, t, r - 8, b);
+            draw_text_line(hdc, &btn_labels[idx], l + 9, t, r - 6, b);
         }
 
-        // Results / Activity / Rumours panel
+        // Results / Activity / Rumours / Hotkeys panel
         let panel_bg = CreateSolidBrush(rgb(20, 23, 30));
         let panel_pen = CreatePen(PS_SOLID, 1, rgb(45, 50, 64));
         let ob = SelectObject(hdc, panel_bg);
@@ -492,7 +683,132 @@ unsafe fn paint_gui(hwnd: HWND) {
         let _ = DeleteObject(panel_pen);
 
         let mut y = 222;
-        if rumours_active {
+        if active_tab == ActiveTab::Hotkeys {
+            SelectObject(hdc, font_bold);
+            SetTextColor(hdc, rgb(235, 198, 115));
+            draw_text_line(
+                hdc,
+                "Configurar teclas globales (F1-F12, A-Z, 0-9, Numpad, Insert...)",
+                30,
+                y,
+                cw - 30,
+                y + 22,
+            );
+
+            let rows = [
+                ("Escanear Runeshape", &hk.scan),
+                ("Actualizar precios (poe.ninja)", &hk.refresh),
+                ("Buscar actualización (GitHub)", &hk.update),
+            ];
+
+            for (slot, (title, key_str)) in rows.iter().enumerate() {
+                let (bl, bt, br, bb) = HOTKEY_CHANGE_RECTS[slot];
+                let row_y = bt;
+
+                SelectObject(hdc, font_body);
+                SetTextColor(hdc, rgb(225, 228, 236));
+                draw_text_line(hdc, title, 30, row_y, 260, bb);
+
+                // Current key badge
+                let pill_bg = CreateSolidBrush(rgb(32, 36, 48));
+                let pill_pen = CreatePen(PS_SOLID, 1, rgb(95, 105, 128));
+                let ob = SelectObject(hdc, pill_bg);
+                let op = SelectObject(hdc, pill_pen);
+                let _ = RoundRect(hdc, 270, row_y + 2, 348, bb - 2, 6, 6);
+                SelectObject(hdc, ob);
+                SelectObject(hdc, op);
+                let _ = DeleteObject(pill_bg);
+                let _ = DeleteObject(pill_pen);
+
+                SelectObject(hdc, font_bold);
+                SetTextColor(hdc, rgb(245, 215, 135));
+                draw_text_line(hdc, key_str, 282, row_y + 2, 344, bb - 2);
+
+                // Change button
+                let is_cap = capturing_slot == Some(slot);
+                let is_hov = hover == Some(10 + slot);
+                let c_bg = CreateSolidBrush(if is_cap {
+                    rgb(64, 52, 22)
+                } else if is_hov {
+                    rgb(44, 48, 60)
+                } else {
+                    rgb(28, 32, 42)
+                });
+                let c_pen = CreatePen(
+                    PS_SOLID,
+                    1,
+                    if is_cap || is_hov {
+                        rgb(235, 192, 75)
+                    } else {
+                        rgb(75, 82, 100)
+                    },
+                );
+                let ob = SelectObject(hdc, c_bg);
+                let op = SelectObject(hdc, c_pen);
+                let _ = RoundRect(hdc, bl, bt, br, bb, 8, 8);
+                SelectObject(hdc, ob);
+                SelectObject(hdc, op);
+                let _ = DeleteObject(c_bg);
+                let _ = DeleteObject(c_pen);
+
+                SetTextColor(
+                    hdc,
+                    if is_cap {
+                        rgb(255, 225, 120)
+                    } else {
+                        rgb(230, 232, 240)
+                    },
+                );
+                let cap_label = if is_cap {
+                    "Pulsa tecla... (Esc)"
+                } else {
+                    "Cambiar tecla"
+                };
+                draw_text_line(hdc, cap_label, bl + 14, bt, br - 8, bb);
+            }
+
+            // Reset to defaults button
+            let (rl, rt, rr, rb) = HOTKEY_RESET_RECT;
+            let r_hov = hover == Some(20);
+            let r_bg = CreateSolidBrush(if r_hov { rgb(46, 40, 28) } else { rgb(28, 32, 42) });
+            let r_pen = CreatePen(
+                PS_SOLID,
+                1,
+                if r_hov { rgb(220, 180, 90) } else { rgb(75, 82, 100) },
+            );
+            let ob = SelectObject(hdc, r_bg);
+            let op = SelectObject(hdc, r_pen);
+            let _ = RoundRect(hdc, rl, rt, rr, rb, 8, 8);
+            SelectObject(hdc, ob);
+            SelectObject(hdc, op);
+            let _ = DeleteObject(r_bg);
+            let _ = DeleteObject(r_pen);
+
+            SelectObject(hdc, font_bold);
+            SetTextColor(
+                hdc,
+                if r_hov { rgb(255, 225, 140) } else { rgb(210, 215, 226) },
+            );
+            draw_text_line(
+                hdc,
+                "Restaurar por defecto (F7 / F9 / F10)",
+                rl + 12,
+                rt,
+                rr - 8,
+                rb,
+            );
+
+            SelectObject(hdc, font_body);
+            SetTextColor(hdc, rgb(135, 142, 158));
+            draw_text_line(
+                hdc,
+                "Los cambios se guardan automáticamente en config.json.",
+                30,
+                460,
+                cw - 30,
+                484,
+            );
+        } else if active_tab == ActiveTab::Rumours {
             let list = crate::rumours::EXPEDITION_RUMOURS;
             let total = list.len();
             let scroll = (*RUMOURS_SCROLL.lock().unwrap()).min(total.saturating_sub(RUMOURS_VISIBLE));

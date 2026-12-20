@@ -48,6 +48,10 @@ pub fn gamepad_buttons_mask() -> u16 {
     mask
 }
 
+pub fn is_escape_down() -> bool {
+    unsafe { (GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16) & 0x8000 != 0 }
+}
+
 pub fn is_dismiss_input_down() -> bool {
     unsafe {
         let l = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16) & 0x8000 != 0;

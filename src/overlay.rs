@@ -631,7 +631,7 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
 
     // Top-center status pill (placed below PoE 2's TEMPLE CONSOLE header)
     let cw = client.right - client.left;
-    let pill_w = 500;
+    let pill_w = 540;
     let pill_x = (cw - pill_w) / 2;
     let bg_hdr = CreateSolidBrush(rgb(14, 16, 22));
     let pen_hdr = CreatePen(PS_SOLID, 2, rgb(235, 192, 75));
@@ -647,15 +647,15 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
     let path_cnt = plan.steps.iter().filter(|s| !s.is_side_room).count();
     let side_cnt = plan.steps.iter().filter(|s| s.is_side_room).count();
     let hdr_str = if plan.remaining_steps_to_atziri == 0 {
-        "RunePOE2 · ¡Ruta directa a Atziri conectada! | Clic/Esc".to_string()
+        "RunePOE2 · ¡Ruta directa a Atziri conectada! | Esc cerrar".to_string()
     } else if plan.steps.is_empty() {
         format!(
-            "RunePOE2 · Sin cartas compatibles ({} pasos a Atziri) | Clic/Esc",
+            "RunePOE2 · Sin cartas compatibles ({} pasos a Atziri) | Esc cerrar",
             plan.remaining_steps_to_atziri
         )
     } else {
         format!(
-            "RunePOE2 · {} Path (oro) · {} salas (cian) · {} pasos a Atziri | Clic/Esc",
+            "RunePOE2 · {} Path (oro) · {} salas (cian) · {} pasos a Atziri | Esc cerrar",
             path_cnt, side_cnt, plan.remaining_steps_to_atziri
         )
     };

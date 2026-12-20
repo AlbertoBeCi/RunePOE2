@@ -397,6 +397,7 @@ fn main() {
         thread::spawn(move || {
             ocr::init_winrt();
             let mut pinned_until_click = false;
+            let mut pinned_is_temple = false;
             let mut pinned_at = Instant::now();
             let mut prev_input_down = false;
             let mut prev_mods = capture::modifier_states();
@@ -447,12 +448,17 @@ fn main() {
                 if pinned_until_click {
                     thread::sleep(Duration::from_millis(30));
                     if !force_scan.load(Ordering::Relaxed) {
-                        let input_down = capture::is_dismiss_input_down();
+                        let input_down = if pinned_is_temple {
+                            capture::is_escape_down()
+                        } else {
+                            capture::is_dismiss_input_down()
+                        };
                         if pinned_at.elapsed() >= Duration::from_millis(250)
                             && input_down
                             && !prev_input_down
                         {
                             pinned_until_click = false;
+                            pinned_is_temple = false;
                             if let Ok(mut st) = state_ref.lock() {
                                 st.panel = None;
                                 st.temple = None;
@@ -561,8 +567,9 @@ fn main() {
                         let placed = plan.steps.len();
 
                         pinned_until_click = true;
+                        pinned_is_temple = true;
                         pinned_at = Instant::now();
-                        prev_input_down = capture::is_dismiss_input_down();
+                        prev_input_down = capture::is_escape_down();
 
                         if let Ok(mut st) = state_ref.lock() {
                             st.panel = None;
@@ -700,6 +707,7 @@ fn main() {
                     let n = panel.rows.len();
 
                     pinned_until_click = true;
+                    pinned_is_temple = false;
                     pinned_at = Instant::now();
                     prev_input_down = capture::is_dismiss_input_down();
 
@@ -722,6 +730,7 @@ fn main() {
                     crate::gui::notify_gui_update();
                 } else {
                     pinned_until_click = false;
+                    pinned_is_temple = false;
                     set_status_and_log(
                         &gui_ref,
                         StatusKind::Error,

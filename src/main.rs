@@ -534,7 +534,7 @@ fn main() {
                     {
                         let mut summary_rows: Vec<String> = if plan.steps.is_empty() {
                             vec![format!(
-                                "Sin cartas Path compatibles (faltan {} pasos hasta Atziri)",
+                                "Sin cartas compatibles para avanzar (faltan {} pasos hasta Atziri)",
                                 plan.remaining_steps_to_atziri
                             )]
                         } else {

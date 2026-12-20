@@ -241,21 +241,42 @@ fn search_best_placements(
     depth: usize,
     max_depth: usize,
     cur_dist: usize,
+    cur_rooms: usize,
     cur_seq: &mut Vec<(usize, usize, usize)>,
     best_dist: &mut usize,
+    best_rooms: &mut usize,
     best_seq: &mut Vec<(usize, usize, usize)>,
 ) {
-    let (connected, frontier) = compute_connected_and_frontier(grid);
+    let (connected, mut frontier) = compute_connected_and_frontier(grid);
     let (d, _) = bfs_to_goal_from_frontier(grid, &connected, &frontier);
 
     if !cur_seq.is_empty() && d < *best_dist {
         *best_dist = d;
+        *best_rooms = cur_rooms;
         *best_seq = cur_seq.clone();
     } else if !cur_seq.is_empty() && d == *best_dist && d < cur_dist {
-        // Tie-break: prefer fewer cards used, then straighter/closer to v=4
         let cur_dev: i32 = cur_seq.iter().map(|&(_, _, v)| (v as i32 - 4).abs()).sum();
         let best_dev: i32 = best_seq.iter().map(|&(_, _, v)| (v as i32 - 4).abs()).sum();
-        if cur_seq.len() < best_seq.len() || (cur_seq.len() == best_seq.len() && cur_dev < best_dev) {
+        let cur_path_pos: usize = cur_seq
+            .iter()
+            .enumerate()
+            .filter(|(_, &(ci, _, _))| cards[ci].is_path)
+            .map(|(idx, _)| idx)
+            .sum();
+        let best_path_pos: usize = best_seq
+            .iter()
+            .enumerate()
+            .filter(|(_, &(ci, _, _))| cards[ci].is_path)
+            .map(|(idx, _)| idx)
+            .sum();
+        let better = cur_rooms < *best_rooms
+            || (cur_rooms == *best_rooms
+                && (cur_seq.len() < best_seq.len()
+                    || (cur_seq.len() == best_seq.len()
+                        && (cur_dev < best_dev
+                            || (cur_dev == best_dev && cur_path_pos < best_path_pos)))));
+        if better {
+            *best_rooms = cur_rooms;
             *best_seq = cur_seq.clone();
         }
     }
@@ -264,29 +285,47 @@ fn search_best_placements(
         return;
     }
 
-    // Try placing each unused PATH card onto each compatible open frontier slot
+    // Sort frontier cells by Manhattan distance to (8, 4) and keep the top 3 distinct cells
+    frontier.sort_by_key(|&(fu, fv, _)| (8i32 - fu as i32).abs() + (fv as i32 - 4).abs());
+    let mut top_cells: Vec<(usize, usize, u8)> = Vec::with_capacity(3);
+    for &(fu, fv, in_dir) in &frontier {
+        if let Some(existing) = top_cells.iter_mut().find(|c| c.0 == fu && c.1 == fv) {
+            existing.2 |= in_dir;
+        } else if top_cells.len() < 3 {
+            top_cells.push((fu, fv, in_dir));
+        }
+    }
+
+    let mut tried_content_room = false;
     for ci in 0..cards.len() {
-        if used[ci] || !cards[ci].is_path || cards[ci].doors == 0 {
+        if used[ci] {
             continue;
         }
         let card = &cards[ci];
-        let mut tried_cells = Vec::new();
-        for &(fu, fv, in_dir) in &frontier {
-            if tried_cells.contains(&(fu, fv)) {
+        if card.is_path && card.doors == 0 {
+            continue;
+        }
+        if !card.is_path {
+            if tried_content_room {
                 continue;
             }
-            if (card.doors & in_dir) == 0 {
+            tried_content_room = true;
+        }
+        let card_doors = if card.is_path { card.doors } else { DIR_ALL };
+        let next_rooms = if card.is_path { cur_rooms } else { cur_rooms + 1 };
+
+        for &(fu, fv, in_mask) in &top_cells {
+            if (card_doors & in_mask) == 0 {
                 continue;
             }
-            // Must have at least one OTHER open exit besides in_dir to actually advance
-            if (card.doors & !in_dir) == 0 {
+            // Must have at least one OTHER open exit besides the entry side to actually advance
+            if (card_doors & !in_mask) == 0 {
                 continue;
             }
-            tried_cells.push((fu, fv));
 
             let prev_tile = grid[fu][fv];
             grid[fu][fv].kind = TileKind::Path;
-            grid[fu][fv].doors = card.doors;
+            grid[fu][fv].doors = card_doors;
             used[ci] = true;
             cur_seq.push((ci, fu, fv));
 
@@ -297,8 +336,10 @@ fn search_best_placements(
                 depth + 1,
                 max_depth,
                 cur_dist,
+                next_rooms,
                 cur_seq,
                 best_dist,
+                best_rooms,
                 best_seq,
             );
 
@@ -354,6 +395,7 @@ pub fn solve_fastest_to_atziri(
     let mut used = vec![false; cards.len()];
     let mut cur_seq = Vec::new();
     let mut best_dist = init_dist;
+    let mut best_rooms = usize::MAX;
     let mut best_seq = Vec::new();
 
     search_best_placements(
@@ -361,10 +403,12 @@ pub fn solve_fastest_to_atziri(
         cards,
         &mut used,
         0,
-        3,
+        5,
         init_dist,
+        0,
         &mut cur_seq,
         &mut best_dist,
+        &mut best_rooms,
         &mut best_seq,
     );
 
@@ -374,13 +418,19 @@ pub fn solve_fastest_to_atziri(
     for (idx, &(ci, u, v)) in best_seq.iter().enumerate() {
         let c = &cards[ci];
         let tile = grid[u][v];
+        let placed_doors = if c.is_path { c.doors } else { DIR_ALL };
         final_grid[u][v].kind = TileKind::Path;
-        final_grid[u][v].doors = c.doors;
+        final_grid[u][v].doors = placed_doors;
+        let label_name = if c.is_path {
+            format!("{} ({})", c.name, doors_label(c.doors))
+        } else {
+            c.name.clone()
+        };
         steps.push(PlacementStep {
             step_num: idx + 1,
             card_slot: c.slot,
-            card_name: format!("{} ({})", c.name, doors_label(c.doors)),
-            card_doors: c.doors,
+            card_name: label_name,
+            card_doors: placed_doors,
             card_x: c.screen_x,
             card_y: c.screen_y,
             target_u: u,
@@ -490,17 +540,20 @@ mod tests {
         ];
 
         let plan = solve_fastest_to_atziri(&grid, &cards, (1627, 309));
-        // Only the straight NE+SW card (slot 3) should be placed on (3,4)!
-        // Bronzeworks & Guardhouse must NEVER be used as stepping stones, and L-turn SW+SE must NOT be placed on (3,4)
-        assert_eq!(plan.steps.len(), 1);
+        // Step 1 must prioritize the straight NE+SW Path card (slot 3) on (3,4) over Content Rooms,
+        // L-turn SW+SE (slot 0) must NEVER be placed on (3,4) or (4,4), and Content Rooms continue (4,4)->(5,4).
+        assert_eq!(plan.steps.len(), 3);
         assert_eq!(plan.steps[0].card_slot, 3);
         assert_eq!((plan.steps[0].target_u, plan.steps[0].target_v), (3, 4));
-        assert_eq!(plan.remaining_steps_to_atziri, 5); // (4,4)..(8,4)
+        assert_eq!((plan.steps[1].target_u, plan.steps[1].target_v), (4, 4));
+        assert_eq!((plan.steps[2].target_u, plan.steps[2].target_v), (5, 4));
+        assert!(plan.steps.iter().all(|s| s.card_slot != 0));
+        assert_eq!(plan.remaining_steps_to_atziri, 3); // (6,4)..(8,4)
         assert_eq!(plan.synergy_tips.len(), 2);
     }
 
     #[test]
-    fn test_only_wrong_l_turn_and_content_rooms_gives_zero_steps() {
+    fn test_content_room_bridges_when_l_turn_is_incompatible() {
         let mut grid = empty_grid();
         grid[0][4] = TempleTile { kind: TileKind::Path, doors: DIR_NE, ..grid[0][4] };
         let cards = vec![
@@ -508,7 +561,7 @@ mod tests {
                 slot: 0,
                 name: "Path".into(),
                 is_path: true,
-                doors: DIR_NW | DIR_SE, // neither door is SW, cannot even attach to (1,4) from (0,4)!
+                doors: DIR_NW | DIR_SE, // neither door is SW, cannot attach to (1,4) from (0,4)!
                 screen_x: 295,
                 screen_y: 256,
             },
@@ -523,6 +576,40 @@ mod tests {
         ];
 
         let plan = solve_fastest_to_atziri(&grid, &cards, (1627, 309));
-        assert!(plan.steps.is_empty());
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(plan.steps[0].card_slot, 1);
+        assert_eq!((plan.steps[0].target_u, plan.steps[0].target_v), (1, 4));
+    }
+
+    #[test]
+    fn test_l_turn_path_respects_exit_direction() {
+        let mut grid = empty_grid();
+        grid[0][4] = TempleTile { kind: TileKind::Path, doors: DIR_NE, ..grid[0][4] };
+        let cards = vec![
+            RoomCard {
+                slot: 0,
+                name: "Path".into(),
+                is_path: true,
+                doors: DIR_SW | DIR_SE, // enters from SW (0,4)->(1,4), exits ONLY SE into (1,3)!
+                screen_x: 295,
+                screen_y: 256,
+            },
+            RoomCard {
+                slot: 1,
+                name: "Guardhouse".into(),
+                is_path: false,
+                doors: DIR_ALL,
+                screen_x: 295,
+                screen_y: 370,
+            },
+        ];
+
+        // Force using slot 0 first? Actually Guardhouse alone on (1,4) gets closer,
+        // so test with only L-turn on (1,4) already placed on board!
+        grid[1][4] = TempleTile { kind: TileKind::Path, doors: DIR_SW | DIR_SE, ..grid[1][4] };
+        let plan = solve_fastest_to_atziri(&grid, &cards[1..], (1627, 309));
+        assert_eq!(plan.steps.len(), 1);
+        // Must connect to (1,3) via SE exit, NEVER (2,4)!
+        assert_eq!((plan.steps[0].target_u, plan.steps[0].target_v), (1, 3));
     }
 }

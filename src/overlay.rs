@@ -648,12 +648,13 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
         "RunePOE2 · ¡Ruta directa a Atziri conectada! | Clic/Esc".to_string()
     } else if plan.steps.is_empty() {
         format!(
-            "RunePOE2 · Sin Path compatible ({} pasos a Atziri) | Clic/Esc",
+            "RunePOE2 · Sin cartas compatibles ({} pasos a Atziri) | Clic/Esc",
             plan.remaining_steps_to_atziri
         )
     } else {
         format!(
-            "RunePOE2 · Ruta a Atziri: {} pasos restantes | Clic/Esc",
+            "RunePOE2 · {} pasos colocables · {} restantes a Atziri | Clic/Esc",
+            plan.steps.len(),
             plan.remaining_steps_to_atziri
         )
     };

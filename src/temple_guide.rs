@@ -28,8 +28,13 @@ pub const TEMPLE_GUIDE: &[TempleGuideEntry] = &[
     },
     TempleGuideEntry {
         tag: "REGLA",
-        title: "No pongas 2 Guardhouse pegadas",
-        detail: "PoE 2 bloquea poner 2 salas iguales juntas (ej. Guardhouse al lado de Guardhouse). Rodéala a Commander (T3).",
+        title: "Prohibido salas iguales pegadas",
+        detail: "Nunca puedes pegar 2 iguales (Guardhouse-Guardhouse, Commander-Commander, etc.). Úsalo rodeando al socio.",
+    },
+    TempleGuideEntry {
+        tag: "REGLA",
+        title: "Reglas T-R-T (máx. 1 por sala)",
+        detail: "En 1 Guardhouse: NO Spymaster+Commander, NO Armoury+Synthflesh, máx. 1 Spymaster/Armoury/Synthflesh.",
     },
     TempleGuideEntry {
         tag: "TIP",
@@ -39,41 +44,56 @@ pub const TEMPLE_GUIDE: &[TempleGuideEntry] = &[
     TempleGuideEntry {
         tag: "SALA",
         title: "Guardhouse (Garrison)",
-        detail: "+Packs mágicos (+10/15/20%). Sube con Commander/Armoury. +Prosthetic=Transcendent, +Spymaster=Legion.",
+        detail: "Conecta a: Path, Commander, Armoury, Synthflesh, Spymaster. T3 con Commander+Armoury.",
     },
     TempleGuideEntry {
         tag: "SALA",
         title: "Commander's Chamber",
-        detail: "Mejora monstruos Raros (15/30/60%) y da Medallions. Sube Tier junto a Guardhouse.",
+        detail: "Conecta a: Path, Guardhouse. T2 = 2 Guardhouse, T3 = 3 Guardhouse (NO con Spymaster en esa Guardhouse).",
+    },
+    TempleGuideEntry {
+        tag: "SALA",
+        title: "Armoury",
+        detail: "Conecta a: Path, Bronzeworks, Alchemy, Guardhouse. T3 con Bronzeworks+Alchemy. Máx. 1 Alchemy por Armoury.",
     },
     TempleGuideEntry {
         tag: "SALA",
         title: "Bronzeworks (Smithy)",
-        detail: "Cofres con Rareza + Forging Workbench. Requiere Generator; sube Tier con Golem Works.",
+        detail: "Conecta a: Path, Golem Works, Armoury. T2 = Golem Works o Generator (3-5 casillas), T3 = ambos.",
     },
     TempleGuideEntry {
         tag: "SALA",
         title: "Generator (Dynamo)",
-        detail: "Energiza en radio de 3 a 5 casillas (Bronzeworks/Prosthetic). Sube junto a Bronzeworks.",
+        detail: "Conecta a: Path, Sacrificial. Energiza en radio 3/4/5 a Smithy, Synthflesh, Golem Works y Transcendent.",
     },
     TempleGuideEntry {
         tag: "SALA",
         title: "Prosthetic Research (Synthflesh)",
-        detail: "Aumenta XP ganada. Requiere Generator; combina con Guardhouse -> Transcendent Barracks.",
+        detail: "Conecta a: Path, Flesh Surgeon, Guardhouse (-> Transcendent Barracks). T3 = Surgeon + energía Generator.",
+    },
+    TempleGuideEntry {
+        tag: "SALA",
+        title: "Flesh Surgeon",
+        detail: "SOLO conecta a: Path o Synthflesh Lab. Sube Tier junto a Synthflesh (T2/T3).",
     },
     TempleGuideEntry {
         tag: "SALA",
         title: "Spymaster's Study",
-        detail: "Multiplica efecto de Guardhouse, Commander, Armoury, Bronzeworks y Legion Barracks.",
+        detail: "Conecta a: Path, Guardhouse (-> Legion Barracks). Meta-buff a Guardhouse/Commander/Armoury/Smithy/Legion.",
     },
     TempleGuideEntry {
         tag: "SALA",
-        title: "Thaumaturge / Golem Works",
-        detail: "Thaumaturge potencia Corruption/Sacrificial/Vault; Golem Works potencia Generator/Smithy/Synthflesh.",
+        title: "Golem Works (Workshop)",
+        detail: "Conecta a: Path, Bronzeworks. T2=1 Generator, T3=2. Meta-buff a Dynamo/Synthflesh/Surgeon/Transc/Alchemy.",
     },
     TempleGuideEntry {
         tag: "SALA",
-        title: "Armoury / Alchemy / Corruption",
-        detail: "Armoury escala Humanoides (sube con Smithy/Alchemy). Corruption/Sacrificial: crafteo y doble corrupt.",
+        title: "Alchemy / Thaumaturge / Corruption",
+        detail: "Alchemy: Path/Thaum/Armoury. Thaum: Path/Sacrif/Alchemy/Corruption (máx. 1 por Corruption). Corruption T3 = doble corrupt.",
+    },
+    TempleGuideEntry {
+        tag: "SALA",
+        title: "Sacrificial Chamber / Sealed Vault",
+        detail: "Sacrificial: ÚNICA (máx. 1/templo), Path/Dynamo/Corrup/Thaum. Sealed Vault: SOLO Path (+25% Rarity).",
     },
 ];

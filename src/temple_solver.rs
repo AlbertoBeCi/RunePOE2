@@ -48,6 +48,182 @@ pub fn doors_label(doors: u8) -> String {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomKind {
+    Path,
+    Guardhouse,
+    Commander,
+    Armoury,
+    Bronzeworks,
+    Generator,
+    Spymaster,
+    Synthflesh,
+    FleshSurgeon,
+    GolemWorks,
+    Alchemy,
+    Thaumaturge,
+    Corruption,
+    Sacrificial,
+    SealedVault,
+    Other,
+}
+
+pub fn classify_room_card(name: &str, is_path: bool) -> RoomKind {
+    if is_path {
+        return RoomKind::Path;
+    }
+    let l = name.to_lowercase();
+    if l.contains("guardhouse") || l.contains("uardhouse") || l.contains("guard") || l.contains("garrison") || l.contains("barracks") || l.contains("hall of war") {
+        RoomKind::Guardhouse
+    } else if l.contains("commander") || l.contains("ommander") {
+        RoomKind::Commander
+    } else if l.contains("armoury") || l.contains("armory") || l.contains("foundry") {
+        RoomKind::Armoury
+    } else if l.contains("bronzeworks") || l.contains("bronzlworks") || l.contains("bronziworks") || l.contains("smithy") || l.contains("forge") {
+        RoomKind::Bronzeworks
+    } else if l.contains("generator") || l.contains("dynamo") || l.contains("solar nexus") {
+        RoomKind::Generator
+    } else if l.contains("spymaster") {
+        RoomKind::Spymaster
+    } else if l.contains("prosthetic") || l.contains("synthflesh") || l.contains("synth lab") {
+        RoomKind::Synthflesh
+    } else if l.contains("surgeon") {
+        RoomKind::FleshSurgeon
+    } else if l.contains("golem") || l.contains("workshop") {
+        RoomKind::GolemWorks
+    } else if l.contains("alchemy") || l.contains("chamber of souls") {
+        RoomKind::Alchemy
+    } else if l.contains("thaumaturge") {
+        RoomKind::Thaumaturge
+    } else if l.contains("corruption") || l.contains("crimson hall") {
+        RoomKind::Corruption
+    } else if l.contains("sacrific") || l.contains("altar") {
+        RoomKind::Sacrificial
+    } else if l.contains("sealed vault") || l.contains("treasure vault") || l.contains("vault") {
+        RoomKind::SealedVault
+    } else {
+        RoomKind::Other
+    }
+}
+
+/// Official PoE 2 Vaal Temple direct-neighbor compatibility matrix (derived from game rules + Atziri Temple Editor).
+pub fn is_neighbor_allowed(a: RoomKind, b: RoomKind) -> bool {
+    use RoomKind::*;
+    if a == Path || b == Path {
+        return true;
+    }
+    if a == b {
+        return false; // No identical Content Rooms directly adjacent
+    }
+    let (x, y) = if (a as u8) <= (b as u8) { (a, b) } else { (b, a) };
+    matches!(
+        (x, y),
+        (Guardhouse, Commander)
+            | (Guardhouse, Armoury)
+            | (Guardhouse, Synthflesh)
+            | (Guardhouse, Spymaster)
+            | (Armoury, Bronzeworks)
+            | (Armoury, Alchemy)
+            | (Bronzeworks, GolemWorks)
+            | (Synthflesh, FleshSurgeon)
+            | (Alchemy, Thaumaturge)
+            | (Thaumaturge, Corruption)
+            | (Thaumaturge, Sacrificial)
+            | (Corruption, Sacrificial)
+            | (Generator, Sacrificial)
+    )
+}
+
+/// Checks PoE 2's hard illegal placement rules (Unique room + T-R-T max-1-neighbor rules).
+pub fn violates_trt_or_unique(
+    grid: &[[TempleTile; 9]; 9],
+    u: usize,
+    v: usize,
+    cand: RoomKind,
+    placed_kinds: &[[Option<RoomKind>; 9]; 9],
+) -> bool {
+    use RoomKind::*;
+    // Sacrificial Chamber is UNIQUE: max 1 per temple
+    if cand == Sacrificial {
+        for r in 0..9 {
+            for c in 0..9 {
+                if placed_kinds[r][c] == Some(Sacrificial) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    let tile_room = |ru: usize, rv: usize| -> Option<RoomKind> {
+        placed_kinds[ru][rv].or_else(|| match grid[ru][rv].kind {
+            TileKind::Guardhouse => Some(Guardhouse),
+            TileKind::Commander => Some(Commander),
+            TileKind::Path => Some(Path),
+            TileKind::ContentRoom => Some(Other),
+            _ => None,
+        })
+    };
+
+    let mut neighbors = Vec::with_capacity(4);
+    for &d in &ALL_DIRS {
+        let (du, dv) = dir_delta(d);
+        let nu = u as i32 + du;
+        let nv = v as i32 + dv;
+        if (0..9).contains(&nu) && (0..9).contains(&nv) {
+            neighbors.push((nu as usize, nv as usize));
+        }
+    }
+
+    let count_around = |ru: usize, rv: usize, target: RoomKind| -> usize {
+        let mut cnt = 0;
+        for &d in &ALL_DIRS {
+            let (du, dv) = dir_delta(d);
+            let nu = ru as i32 + du;
+            let nv = rv as i32 + dv;
+            if (0..9).contains(&nu) && (0..9).contains(&nv) {
+                if tile_room(nu as usize, nv as usize) == Some(target) {
+                    cnt += 1;
+                }
+            }
+        }
+        cnt
+    };
+
+    for &(nu, nv) in &neighbors {
+        let Some(nr) = tile_room(nu, nv) else { continue };
+        // Same room directly touching is forbidden
+        if nr == cand && cand != Path {
+            return true;
+        }
+        // T-R-T rules verified from PoE 2 & Atziri Temple Editor
+        match (cand, nr) {
+            (Thaumaturge, Corruption) if count_around(nu, nv, Thaumaturge) >= 1 => return true,
+            (Armoury, Guardhouse)
+                if count_around(nu, nv, Armoury) >= 1
+                    || count_around(nu, nv, Synthflesh) >= 1 =>
+            {
+                return true
+            }
+            (Synthflesh, Guardhouse)
+                if count_around(nu, nv, Synthflesh) >= 1
+                    || count_around(nu, nv, Armoury) >= 1 =>
+            {
+                return true
+            }
+            (Spymaster, Guardhouse)
+                if count_around(nu, nv, Spymaster) >= 1
+                    || count_around(nu, nv, Commander) >= 1 =>
+            {
+                return true
+            }
+            (Commander, Guardhouse) if count_around(nu, nv, Spymaster) >= 1 => return true,
+            (Alchemy, Armoury) if count_around(nu, nv, Alchemy) >= 1 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileKind {
     Empty,
     Path,
@@ -359,58 +535,85 @@ fn search_best_placements(
     }
 }
 
-fn is_guardhouse_name(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    lower.contains("guardhouse")
-        || lower.contains("uardhouse")
-        || lower.contains("guard")
-        || lower.contains("garrison")
-}
-
-fn is_commander_name(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    lower.contains("commander") || lower.contains("ommander")
-}
-
-fn is_bronzeworks_name(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    lower.contains("bronzeworks")
-        || lower.contains("bronziworks")
-        || lower.contains("bronzlworks")
-        || lower.contains("smithy")
-}
-
 pub fn build_synergy_tips(cards: &[RoomCard]) -> Vec<String> {
     let mut tips = Vec::new();
     for c in cards {
         if c.is_path {
             continue;
         }
-        let lower = c.name.to_lowercase();
-        let tip = if is_guardhouse_name(&c.name) {
-            format!(
-                "{} (#{}): NO pegarla a otra Guardhouse; ponla junto a Commander (T3) o Prosthetic/Synthflesh",
+        let kind = classify_room_card(&c.name, false);
+        let tip = match kind {
+            RoomKind::Guardhouse => format!(
+                "{} (#{}): NO pegar a otra Guardhouse; ponla junto a Commander (T3=3), Armoury, Synthflesh o Spymaster",
                 c.name,
                 c.slot + 1
-            )
-        } else if is_commander_name(&c.name) {
-            format!("{} (#{}): ponla junto a Guardhouse para subir Tier", c.name, c.slot + 1)
-        } else if is_bronzeworks_name(&c.name) {
-            format!("{} (#{}): ponla en rango de Generator / Golem Works", c.name, c.slot + 1)
-        } else if lower.contains("prosthetic") || lower.contains("synthflesh") {
-            format!("{} (#{}): ponla junto a Guardhouse (Transcendent) o Generator", c.name, c.slot + 1)
-        } else if lower.contains("generator") || lower.contains("dynamo") {
-            format!("{} (#{}): energiza Bronzeworks/Prosthetic en 3-5 casillas", c.name, c.slot + 1)
-        } else if lower.contains("spymaster") {
-            format!("{} (#{}): potencia Guardhouse, Commander, Armoury y Bronzeworks", c.name, c.slot + 1)
-        } else if lower.contains("thaumaturge") {
-            format!("{} (#{}): potencia Corruption, Sacrificial y Sealed Vault", c.name, c.slot + 1)
-        } else if lower.contains("golem") {
-            format!("{} (#{}): sube Tier de Bronzeworks, Generator y Synthflesh", c.name, c.slot + 1)
-        } else if lower.contains("armoury") {
-            format!("{} (#{}): sube Guardhouse; mejora junto a Bronzeworks/Alchemy", c.name, c.slot + 1)
-        } else {
-            format!("{} (#{}): colócala a 1 casilla de tu ruta principal", c.name, c.slot + 1)
+            ),
+            RoomKind::Commander => format!(
+                "{} (#{}): SOLO Path/Guardhouse (máx. 1 sin Spymaster); T3 con 3 Guardhouse",
+                c.name,
+                c.slot + 1
+            ),
+            RoomKind::Armoury => format!(
+                "{} (#{}): junto a Bronzeworks/Alchemy o Guardhouse (máx. 1 Armoury y NO con Synthflesh)",
+                c.name,
+                c.slot + 1
+            ),
+            RoomKind::Bronzeworks => format!(
+                "{} (#{}): junto a Armoury/Golem Works + energía de Generator (3-5 casillas)",
+                c.name,
+                c.slot + 1
+            ),
+            RoomKind::Generator => format!(
+                "{} (#{}): conecta a Path/Sacrificial; da energía en radio 3/4/5 a Smithy/Synthflesh/Golem Works",
+                c.name,
+                c.slot + 1
+            ),
+            RoomKind::Spymaster => format!(
+                "{} (#{}): junto a Path/Guardhouse (máx. 1 Spymaster, NO con Commander) -> Legion Barracks",
+                c.name,
+                c.slot + 1
+            ),
+            RoomKind::Synthflesh => format!(
+                "{} (#{}): junto a Flesh Surgeon/Generator/Guardhouse (NO con Armoury) -> Transcendent Barracks",
+                c.name,
+                c.slot + 1
+            ),
+            RoomKind::FleshSurgeon => format!(
+                "{} (#{}): SOLO Path o Synthflesh Lab (T2/T3 sube con Synthflesh)",
+                c.name,
+                c.slot + 1
+            ),
+            RoomKind::GolemWorks => format!(
+                "{} (#{}): conecta a Path/Bronzeworks; T2=1 Generator, T3=2 Generators",
+                c.name,
+                c.slot + 1
+            ),
+            RoomKind::Alchemy => format!(
+                "{} (#{}): junto a Thaumaturge (T2/T3) o Armoury (máx. 1 Alchemy por Armoury)",
+                c.name,
+                c.slot + 1
+            ),
+            RoomKind::Thaumaturge => format!(
+                "{} (#{}): junto a Sacrificial (T2/T3), Alchemy o Corruption (máx. 1 por Corruption)",
+                c.name,
+                c.slot + 1
+            ),
+            RoomKind::Corruption => format!(
+                "{} (#{}): junto a Sacrificial/Thaumaturge (T3 = doble corrupt con Architect's Orb)",
+                c.name,
+                c.slot + 1
+            ),
+            RoomKind::Sacrificial => format!(
+                "{} (#{}): ÚNICA (máx. 1 por templo). Conecta a Path/Generator/Corruption/Thaumaturge",
+                c.name,
+                c.slot + 1
+            ),
+            RoomKind::SealedVault => format!(
+                "{} (#{}): SOLO junto a un Path (+25% Rarity; se cierra al abrir el cofre)",
+                c.name,
+                c.slot + 1
+            ),
+            _ => format!("{} (#{}): colócala a 1 casilla de un Path sin bloquear Atziri", c.name, c.slot + 1),
         };
         tips.push(tip);
     }
@@ -498,12 +701,25 @@ pub fn solve_fastest_to_atziri(
         .any(|u| (0..9usize).any(|v| grid[u][v].kind == TileKind::Empty && grid[u][v].valid_green > 0));
     let use_live_green = has_green_highlights && cards.iter().filter(|c| !c.is_path).count() == 1;
 
+    let mut placed_kinds: [[Option<RoomKind>; 9]; 9] = [[None; 9]; 9];
+    for u in 0..9 {
+        for v in 0..9 {
+            placed_kinds[u][v] = match final_grid[u][v].kind {
+                TileKind::Path => Some(RoomKind::Path),
+                TileKind::Guardhouse => Some(RoomKind::Guardhouse),
+                TileKind::Commander => Some(RoomKind::Commander),
+                TileKind::ContentRoom => Some(RoomKind::Other),
+                _ => None,
+            };
+        }
+    }
+
     for c in cards {
         if c.is_path {
             continue;
         }
-        let is_guardhouse = is_guardhouse_name(&c.name);
-        let is_commander = is_commander_name(&c.name);
+        let cand_kind = classify_room_card(&c.name, false);
+        let is_guardhouse = cand_kind == RoomKind::Guardhouse;
 
         let mut best_cell: Option<(i32, usize, usize)> = None;
         for u in 0..9usize {
@@ -523,7 +739,6 @@ pub fn solve_fastest_to_atziri(
                     if !on_route {
                         score += 15;
                     }
-                    // Tie-break: avoid touching Guardhouse when placing Guardhouse if a clean synergy tile exists
                     let mut adj_guardhouse = false;
                     let mut adj_commander = false;
                     for &d in &ALL_DIRS {
@@ -554,11 +769,13 @@ pub fn solve_fastest_to_atziri(
                 if on_route {
                     continue;
                 }
+                // Enforce complete PoE 2 T-R-T & Unique & same-type rules
+                if violates_trt_or_unique(&final_grid, u, v, cand_kind, &placed_kinds) {
+                    continue;
+                }
+
                 let mut score = 0i32;
                 let mut has_anchor = false;
-                let mut adj_guardhouse = false;
-                let mut adj_commander = false;
-                let mut adj_other_room = false;
                 for &d in &ALL_DIRS {
                     let (du, dv) = dir_delta(d);
                     let nu = u as i32 + du;
@@ -566,42 +783,24 @@ pub fn solve_fastest_to_atziri(
                     if (0..9).contains(&nu) && (0..9).contains(&nv) {
                         let (nu, nv) = (nu as usize, nv as usize);
                         let nb = final_grid[nu][nv];
-                        match nb.kind {
-                            TileKind::Guardhouse => adj_guardhouse = true,
-                            TileKind::Commander => adj_commander = true,
-                            TileKind::ContentRoom => adj_other_room = true,
-                            TileKind::Path if post_conn[nu][nv] && (nb.doors & opp_dir(d)) != 0 => {
+                        match placed_kinds[nu][nv] {
+                            Some(RoomKind::Path)
+                                if post_conn[nu][nv] && (nb.doors & opp_dir(d)) != 0 =>
+                            {
                                 score += 10;
+                                has_anchor = true;
+                            }
+                            Some(nr)
+                                if nr != RoomKind::Path
+                                    && nr != RoomKind::Other
+                                    && is_neighbor_allowed(cand_kind, nr) =>
+                            {
+                                score += 35;
                                 has_anchor = true;
                             }
                             _ => {}
                         }
                     }
-                }
-                // Hard rule: never place Guardhouse next to another Guardhouse (unless Commander synergy allows it)
-                if is_guardhouse {
-                    if adj_guardhouse && !adj_commander {
-                        continue;
-                    }
-                    if adj_commander {
-                        score += 35;
-                        has_anchor = true;
-                        if adj_guardhouse {
-                            score -= 15;
-                        }
-                    }
-                    // Do not blindly suggest placing Guardhouse next to unrelated ContentRoom (like Bronzeworks)
-                } else if is_commander {
-                    if adj_commander {
-                        continue;
-                    }
-                    if adj_guardhouse {
-                        score += 35;
-                        has_anchor = true;
-                    }
-                } else if adj_other_room || adj_commander {
-                    score += 15;
-                    has_anchor = true;
                 }
 
                 if !has_anchor {
@@ -616,6 +815,7 @@ pub fn solve_fastest_to_atziri(
         }
         if let Some((_, u, v)) = best_cell {
             claimed.insert((u, v));
+            placed_kinds[u][v] = Some(cand_kind);
             let tile = grid[u][v];
             steps.push(PlacementStep {
                 step_num: steps.len() + 1,
@@ -839,5 +1039,28 @@ mod tests {
         let plan = solve_fastest_to_atziri(&grid, &cards, (1627, 309));
         assert_eq!(plan.steps.len(), 1);
         assert_eq!((plan.steps[0].target_u, plan.steps[0].target_v), (3, 8));
+    }
+
+    #[test]
+    fn test_trt_and_unique_room_rules() {
+        let mut grid = empty_grid();
+        grid[2][5] = TempleTile { kind: TileKind::Guardhouse, ..grid[2][5] };
+        let mut placed = [[None; 9]; 9];
+        placed[2][5] = Some(RoomKind::Guardhouse);
+        placed[2][6] = Some(RoomKind::Spymaster);
+
+        // Spymaster + Commander on the same Guardhouse is forbidden
+        assert!(violates_trt_or_unique(&grid, 3, 5, RoomKind::Commander, &placed));
+        // Second Spymaster on the same Guardhouse is forbidden
+        assert!(violates_trt_or_unique(&grid, 3, 5, RoomKind::Spymaster, &placed));
+        // Armoury + Synthflesh on the same Guardhouse is forbidden
+        placed[2][4] = Some(RoomKind::Armoury);
+        assert!(violates_trt_or_unique(&grid, 3, 5, RoomKind::Synthflesh, &placed));
+        // Second Sacrificial Chamber anywhere is forbidden
+        placed[5][5] = Some(RoomKind::Sacrificial);
+        assert!(violates_trt_or_unique(&grid, 0, 0, RoomKind::Sacrificial, &placed));
+        // Sealed Vault only connects to Path
+        assert!(!is_neighbor_allowed(RoomKind::SealedVault, RoomKind::Guardhouse));
+        assert!(is_neighbor_allowed(RoomKind::SealedVault, RoomKind::Path));
     }
 }

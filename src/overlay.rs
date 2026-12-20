@@ -644,6 +644,8 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
     let _ = DeleteObject(pen_hdr);
 
     SetTextColor(hdc, rgb(255, 222, 115));
+    let path_cnt = plan.steps.iter().filter(|s| !s.is_side_room).count();
+    let side_cnt = plan.steps.iter().filter(|s| s.is_side_room).count();
     let hdr_str = if plan.remaining_steps_to_atziri == 0 {
         "RunePOE2 · ¡Ruta directa a Atziri conectada! | Clic/Esc".to_string()
     } else if plan.steps.is_empty() {
@@ -653,9 +655,8 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
         )
     } else {
         format!(
-            "RunePOE2 · {} pasos colocables · {} restantes a Atziri | Clic/Esc",
-            plan.steps.len(),
-            plan.remaining_steps_to_atziri
+            "RunePOE2 · {} Path (oro) · {} salas (cian) · {} pasos a Atziri | Clic/Esc",
+            path_cnt, side_cnt, plan.remaining_steps_to_atziri
         )
     };
     let mut hdr_rect = RECT {
@@ -704,13 +705,19 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
     }
 
     // Draw numbered step circles on the 9x9 grid AND next to matching Room Cards
+    // Gold = Path highway cards, Cyan = non-blocking side Content Rooms
     SelectObject(hdc, font_num);
     for step in &plan.steps {
         let label = format!("{}", step.step_num);
+        let (border_col, text_col, card_bg) = if step.is_side_room {
+            (rgb(80, 210, 245), rgb(140, 235, 255), rgb(16, 30, 38))
+        } else {
+            (rgb(255, 215, 85), rgb(255, 225, 110), rgb(36, 30, 16))
+        };
 
         // 1) Target tile badge on the 9x9 Temple grid
         let bg_tile = CreateSolidBrush(rgb(22, 24, 32));
-        let pen_tile = CreatePen(PS_SOLID, 3, rgb(255, 215, 85));
+        let pen_tile = CreatePen(PS_SOLID, 3, border_col);
         let ob = SelectObject(hdc, bg_tile);
         let op = SelectObject(hdc, pen_tile);
         let _ = Ellipse(
@@ -725,7 +732,7 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
         let _ = DeleteObject(bg_tile);
         let _ = DeleteObject(pen_tile);
 
-        SetTextColor(hdc, rgb(255, 225, 110));
+        SetTextColor(hdc, text_col);
         let mut tr = RECT {
             left: step.target_x - 18,
             top: step.target_y - 18,
@@ -743,8 +750,8 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
         // 2) Matching card badge on the left Room Cards panel
         let cx = step.card_x + 56;
         let cy = step.card_y;
-        let bg_card = CreateSolidBrush(rgb(36, 30, 16));
-        let pen_card = CreatePen(PS_SOLID, 2, rgb(255, 215, 85));
+        let bg_card = CreateSolidBrush(card_bg);
+        let pen_card = CreatePen(PS_SOLID, 2, border_col);
         let ob = SelectObject(hdc, bg_card);
         let op = SelectObject(hdc, pen_card);
         let _ = RoundRect(hdc, cx - 22, cy - 16, cx + 22, cy + 16, 8, 8);

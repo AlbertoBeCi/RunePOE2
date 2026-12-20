@@ -541,9 +541,11 @@ fn main() {
                             plan.steps
                                 .iter()
                                 .map(|s| {
+                                    let kind_tag = if s.is_side_room { "Sala lateral" } else { "Camino" };
                                     format!(
-                                        "{}. {} (Carta #{}) -> Casilla ({},{})",
+                                        "{}. [{}] {} (Carta #{}) -> Casilla ({},{})",
                                         s.step_num,
+                                        kind_tag,
                                         s.card_name,
                                         s.card_slot + 1,
                                         s.target_u,

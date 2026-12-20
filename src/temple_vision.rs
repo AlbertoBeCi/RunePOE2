@@ -1,7 +1,7 @@
 use crate::ocr::{self, OcrLine};
 use crate::temple_solver::{
-    solve_fastest_to_atziri, RoomCard, RoomClass, TemplePlan, TempleTile, TileKind, DIR_ALL,
-    DIR_NE, DIR_NW, DIR_SE, DIR_SW,
+    solve_fastest_to_atziri, RoomCard, TemplePlan, TempleTile, TileKind, DIR_ALL, DIR_NE, DIR_NW,
+    DIR_SE, DIR_SW,
 };
 use std::path::Path;
 use strsim::jaro_winkler;
@@ -397,11 +397,6 @@ pub fn analyze_temple_bgra(
             grid[u][v] = TempleTile {
                 kind,
                 doors: final_doors,
-                room_class: if kind == TileKind::Path {
-                    RoomClass::Path
-                } else {
-                    RoomClass::Other
-                },
                 screen_x: cx,
                 screen_y: cy,
             };
@@ -548,15 +543,14 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{label} analyze_temple_file failed: {e}"));
 
             if label == "5-cards-21:9" {
+                // Content rooms must never be placed on the main highway (is_side_room == false)
                 assert!(
-                    plan.steps.len() >= 2,
-                    "{label}: expected >= 2 steps, got {}",
-                    plan.steps.len()
+                    plan.steps.iter().filter(|s| !s.is_side_room).all(|s| s.card_slot == 0),
+                    "{label}: only Path cards may have is_side_room == false"
                 );
-                // Card #1 (slot 0, PATH SO+SE) must NEVER be placed on (4,4) followed by (5,4)
                 assert!(
                     plan.steps.iter().all(|s| !(s.card_slot == 0 && s.target_u == 4 && s.target_v == 4)),
-                    "{label}: Card #1 (SO+SE) must not be placed on (4,4) to go straight!"
+                    "{label}: Card #1 (SO+SE) must not be placed on (4,4) with (5,4) baked!"
                 );
                 assert!(
                     plan.route_points.len() >= 2,
@@ -566,32 +560,32 @@ mod tests {
                 continue;
             }
 
-            let min_steps = if label == "21:9-live" { 3 } else { 4 };
-            assert!(
-                plan.steps.len() >= min_steps,
-                "{label}: expected >= {min_steps} steps, got {} (rem={})",
-                plan.steps.len(),
-                plan.remaining_steps_to_atziri
-            );
-            assert!(
-                plan.steps.iter().any(|s| s.card_slot == 3),
-                "{label}: expected straight Path Card #4 (slot 3) to be used"
-            );
-            assert!(
-                plan.steps.iter().all(|s| s.card_slot != 0),
-                "{label}: L-turn Card #1 (slot 0) must not be placed to go straight"
+            let path_steps: Vec<_> = plan.steps.iter().filter(|s| !s.is_side_room).collect();
+            assert_eq!(
+                path_steps.len(),
+                1,
+                "{label}: expected 1 Path highway step, got {}",
+                path_steps.len()
             );
             assert_eq!(
-                (plan.steps[0].target_u, plan.steps[0].target_v),
+                path_steps[0].card_slot, 3,
+                "{label}: expected straight Path Card #4 (slot 3)"
+            );
+            assert_eq!(
+                (path_steps[0].target_u, path_steps[0].target_v),
                 (3, 4),
                 "{label}: expected target (3,4), got ({},{})",
-                plan.steps[0].target_u,
-                plan.steps[0].target_v
+                path_steps[0].target_u,
+                path_steps[0].target_v
             );
-            let max_rem = if label == "21:9-live" { 5 } else { 2 };
             assert!(
-                plan.remaining_steps_to_atziri <= max_rem,
-                "{label}: expected <= {max_rem} remaining steps, got {}",
+                plan.steps.iter().filter(|s| s.is_side_room).all(|s| s.target_v != 4 || s.target_u < 4),
+                "{label}: side rooms must never block (4,4)..(8,4)"
+            );
+            let expected_rem = if label == "21:9-live" { 7 } else { 5 };
+            assert_eq!(
+                plan.remaining_steps_to_atziri, expected_rem,
+                "{label}: expected {expected_rem} remaining steps, got {}",
                 plan.remaining_steps_to_atziri
             );
             assert!(

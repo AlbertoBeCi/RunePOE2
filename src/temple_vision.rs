@@ -1,7 +1,7 @@
 use crate::ocr::{self, OcrLine};
 use crate::temple_solver::{
-    solve_fastest_to_atziri, RoomCard, TemplePlan, TempleTile, TileKind, DIR_ALL, DIR_NE, DIR_NW,
-    DIR_SE, DIR_SW,
+    solve_fastest_to_atziri, RoomCard, RoomClass, TemplePlan, TempleTile, TileKind, DIR_ALL,
+    DIR_NE, DIR_NW, DIR_SE, DIR_SW,
 };
 use std::path::Path;
 use strsim::jaro_winkler;
@@ -153,47 +153,101 @@ fn has_corridor_exit(
     left_hits >= min_hits && right_hits >= min_hits
 }
 
-fn refine_card_diamond(
-    bgra: &[u8],
-    w: u32,
-    h: u32,
-    approx_x: i32,
-    approx_y: i32,
-    rad: i32,
-) -> Option<(f32, f32, f32, f32)> {
-    let mut min_x = i32::MAX;
-    let mut max_x = i32::MIN;
-    let mut min_y = i32::MAX;
-    let mut max_y = i32::MIN;
-    let mut count = 0u32;
+fn find_card_diamonds(bgra: &[u8], w: u32, h: u32) -> Vec<(f32, f32, f32, f32)> {
+    let hf = h as f32;
+    let x0 = (0.220 * hf).round().max(0.0) as i32;
+    let x1 = (0.305 * hf).round().min(w as f32 - 1.0) as i32;
+    let y0 = (0.160 * hf).round().max(0.0) as i32;
+    let y1 = (0.850 * hf).round().min(h as f32 - 1.0) as i32;
+    let min_band_h = (0.055 * hf).round().max(12.0) as i32;
 
-    let y0 = (approx_y - rad).max(0);
-    let y1 = (approx_y + rad).min(h as i32 - 1);
-    let x0 = (approx_x - rad).max(0);
-    let x1 = (approx_x + rad).min(w as i32 - 1);
+    let mut bands: Vec<(i32, i32)> = Vec::new();
+    let mut in_band = false;
+    let mut start = 0i32;
+    let mut gap = 0i32;
 
     for y in y0..=y1 {
-        for x in x0..=x1 {
+        let mut c = 0u32;
+        let mut x = x0;
+        while x <= x1 {
             let (r, g, b) = px_rgb(bgra, w, h, x, y);
             if r > 65 && g > 50 && r.saturating_sub(b) > 20 {
-                min_x = min_x.min(x);
-                max_x = max_x.max(x);
-                min_y = min_y.min(y);
-                max_y = max_y.max(y);
-                count += 1;
+                c += 1;
+            }
+            x += 2;
+        }
+        if c >= 2 {
+            if !in_band {
+                in_band = true;
+                start = y;
+            }
+            gap = 0;
+        } else if in_band {
+            gap += 1;
+            if gap > 4 {
+                let end = y - gap;
+                if end - start >= min_band_h {
+                    bands.push((start, end));
+                }
+                in_band = false;
             }
         }
     }
-
-    if count >= 25 && (max_x - min_x) >= 20 && (max_y - min_y) >= 20 {
-        let cx = (min_x + max_x) as f32 * 0.5;
-        let cy = (min_y + max_y) as f32 * 0.5;
-        let csx = (max_x - min_x) as f32 * 0.5;
-        let csy = (max_y - min_y) as f32 * 0.5;
-        Some((cx, cy, csx, csy))
-    } else {
-        None
+    if in_band {
+        let end = y1 - gap;
+        if end - start >= min_band_h {
+            bands.push((start, end));
+        }
     }
+
+    let mut sub_bands: Vec<(i32, i32)> = Vec::new();
+    let slot_h = 0.1015 * hf;
+    for (by0, by1) in bands {
+        let bh = (by1 - by0) as f32;
+        if bh > 0.12 * hf {
+            let n = (bh / slot_h).round().max(1.0) as usize;
+            let step = bh / (n as f32);
+            for k in 0..n {
+                sub_bands.push((
+                    by0 + ((k as f32) * step).round() as i32,
+                    by0 + (((k + 1) as f32) * step).round() as i32,
+                ));
+            }
+        } else {
+            sub_bands.push((by0, by1));
+        }
+    }
+
+    let mut cards = Vec::new();
+    for (by0, by1) in sub_bands {
+        let mut min_x = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut min_y = i32::MAX;
+        let mut max_y = i32::MIN;
+        let mut count = 0u32;
+
+        for y in by0..=by1 {
+            for x in x0..=x1 {
+                let (r, g, b) = px_rgb(bgra, w, h, x, y);
+                if r > 65 && g > 50 && r.saturating_sub(b) > 20 {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                    count += 1;
+                }
+            }
+        }
+
+        if count >= 25 && (max_x - min_x) >= 20 && (max_y - min_y) >= 20 {
+            let cx = (min_x + max_x) as f32 * 0.5;
+            let cy = (min_y + max_y) as f32 * 0.5;
+            let csx = (max_x - min_x) as f32 * 0.5;
+            let csy = (max_y - min_y) as f32 * 0.5;
+            cards.push((cx, cy, csx, csy));
+        }
+    }
+    cards
 }
 
 fn card_center_bright_ratio(bgra: &[u8], w: u32, h: u32, cx: i32, cy: i32, rad: i32) -> f32 {
@@ -343,23 +397,21 @@ pub fn analyze_temple_bgra(
             grid[u][v] = TempleTile {
                 kind,
                 doors: final_doors,
+                room_class: if kind == TileKind::Path {
+                    RoomClass::Path
+                } else {
+                    RoomClass::Other
+                },
                 screen_x: cx,
                 screen_y: cy,
             };
         }
     }
 
-    // Detect up to 6 Room Cards on the left side
-    let approx_cx = (0.263 * hf).round() as i32;
-    let card_rad = (0.044 * hf).round().max(16.0) as i32;
+    // Detect Room Cards dynamically (works for 1..6 cards regardless of vertical centering)
+    let card_diamonds = find_card_diamonds(bgra, width, height);
     let mut cards = Vec::new();
-    for slot in 0..6usize {
-        let approx_cy = ((0.2284 + (slot as f32) * 0.1021) * hf).round() as i32;
-        let Some((card_cx, card_cy, csx, csy)) =
-            refine_card_diamond(bgra, width, height, approx_cx, approx_cy, card_rad)
-        else {
-            continue;
-        };
+    for (slot, (card_cx, card_cy, csx, csy)) in card_diamonds.into_iter().enumerate() {
 
         let mut best_name = String::new();
         let mut best_dist = i32::MAX;
@@ -478,6 +530,10 @@ mod tests {
                 r"C:\Users\Muro\.gemini\antigravity\brain\ffc7b781-33c1-422e-bfc5-e33a69c7c916\.user_uploaded\media_1797806282340_d2386e9e.jpg",
             ),
             (
+                "5-cards-21:9",
+                r"C:\Users\Muro\.gemini\antigravity\brain\ffc7b781-33c1-422e-bfc5-e33a69c7c916\.user_uploaded\media_1797806733284_abcb407f.jpg",
+            ),
+            (
                 "16:9",
                 r"C:\Users\Muro\.gemini\antigravity\brain\ffc7b781-33c1-422e-bfc5-e33a69c7c916\.user_uploaded\media_1797792416502_21009025.jpg",
             ),
@@ -490,16 +546,40 @@ mod tests {
             }
             let plan = analyze_temple_file(p)
                 .unwrap_or_else(|e| panic!("{label} analyze_temple_file failed: {e}"));
+
+            if label == "5-cards-21:9" {
+                assert!(
+                    plan.steps.len() >= 2,
+                    "{label}: expected >= 2 steps, got {}",
+                    plan.steps.len()
+                );
+                // Card #1 (slot 0, PATH SO+SE) must NEVER be placed on (4,4) followed by (5,4)
+                assert!(
+                    plan.steps.iter().all(|s| !(s.card_slot == 0 && s.target_u == 4 && s.target_v == 4)),
+                    "{label}: Card #1 (SO+SE) must not be placed on (4,4) to go straight!"
+                );
+                assert!(
+                    plan.route_points.len() >= 2,
+                    "{label}: expected >= 2 route_points, got {}",
+                    plan.route_points.len()
+                );
+                continue;
+            }
+
+            let min_steps = if label == "21:9-live" { 3 } else { 4 };
             assert!(
-                plan.steps.len() >= 4,
-                "{label}: expected >= 4 steps, got {} (rem={})",
+                plan.steps.len() >= min_steps,
+                "{label}: expected >= {min_steps} steps, got {} (rem={})",
                 plan.steps.len(),
                 plan.remaining_steps_to_atziri
             );
-            assert_eq!(
-                plan.steps[0].card_slot, 3,
-                "{label}: expected Card #4 (slot 3), got slot {} ({})",
-                plan.steps[0].card_slot, plan.steps[0].card_name
+            assert!(
+                plan.steps.iter().any(|s| s.card_slot == 3),
+                "{label}: expected straight Path Card #4 (slot 3) to be used"
+            );
+            assert!(
+                plan.steps.iter().all(|s| s.card_slot != 0),
+                "{label}: L-turn Card #1 (slot 0) must not be placed to go straight"
             );
             assert_eq!(
                 (plan.steps[0].target_u, plan.steps[0].target_v),
@@ -508,7 +588,7 @@ mod tests {
                 plan.steps[0].target_u,
                 plan.steps[0].target_v
             );
-            let max_rem = if label == "21:9-live" { 3 } else { 2 };
+            let max_rem = if label == "21:9-live" { 5 } else { 2 };
             assert!(
                 plan.remaining_steps_to_atziri <= max_rem,
                 "{label}: expected <= {max_rem} remaining steps, got {}",

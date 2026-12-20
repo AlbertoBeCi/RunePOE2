@@ -47,6 +47,78 @@ pub fn doors_label(doors: u8) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RoomClass {
+    Path,
+    Guardhouse,
+    Commander,
+    Bronzeworks,
+    Prosthetic,
+    Generator,
+    Spymaster,
+    Armoury,
+    Thaumaturge,
+    GolemWorks,
+    Alchemy,
+    Other,
+}
+
+pub fn classify_room(name: &str, is_path: bool) -> RoomClass {
+    if is_path {
+        return RoomClass::Path;
+    }
+    let lower = name.to_lowercase();
+    if lower.contains("guardhouse") || lower.contains("garrison") {
+        RoomClass::Guardhouse
+    } else if lower.contains("commander") {
+        RoomClass::Commander
+    } else if lower.contains("bronzeworks") || lower.contains("smithy") {
+        RoomClass::Bronzeworks
+    } else if lower.contains("prosthetic") || lower.contains("synthflesh") {
+        RoomClass::Prosthetic
+    } else if lower.contains("generator") || lower.contains("dynamo") {
+        RoomClass::Generator
+    } else if lower.contains("spymaster") {
+        RoomClass::Spymaster
+    } else if lower.contains("armoury") {
+        RoomClass::Armoury
+    } else if lower.contains("thaumaturge") {
+        RoomClass::Thaumaturge
+    } else if lower.contains("golem") {
+        RoomClass::GolemWorks
+    } else if lower.contains("alchemy") {
+        RoomClass::Alchemy
+    } else {
+        RoomClass::Other
+    }
+}
+
+pub fn rooms_can_connect(a: RoomClass, b: RoomClass) -> bool {
+    if a == RoomClass::Path || b == RoomClass::Path {
+        return true;
+    }
+    use RoomClass::*;
+    let (x, y) = if (a as u8) <= (b as u8) { (a, b) } else { (b, a) };
+    matches!(
+        (x, y),
+        (Guardhouse, Commander)
+            | (Guardhouse, Prosthetic)
+            | (Guardhouse, Armoury)
+            | (Guardhouse, Spymaster)
+            | (Commander, Spymaster)
+            | (Commander, Armoury)
+            | (Bronzeworks, Armoury)
+            | (Bronzeworks, Generator)
+            | (Bronzeworks, GolemWorks)
+            | (Bronzeworks, Spymaster)
+            | (Prosthetic, Generator)
+            | (Prosthetic, GolemWorks)
+            | (Generator, GolemWorks)
+            | (Thaumaturge, Alchemy)
+            | (Armoury, Alchemy)
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileKind {
     Empty,
@@ -60,6 +132,7 @@ pub enum TileKind {
 pub struct TempleTile {
     pub kind: TileKind,
     pub doors: u8,
+    pub room_class: RoomClass,
     pub screen_x: i32,
     pub screen_y: i32,
 }
@@ -69,6 +142,7 @@ impl Default for TempleTile {
         Self {
             kind: TileKind::Empty,
             doors: 0,
+            room_class: RoomClass::Path,
             screen_x: 0,
             screen_y: 0,
         }
@@ -112,7 +186,9 @@ pub struct TemplePlan {
 
 const ALL_DIRS: [u8; 4] = [DIR_NE, DIR_NW, DIR_SE, DIR_SW];
 
-fn compute_connected_and_frontier(grid: &[[TempleTile; 9]; 9]) -> ([[bool; 9]; 9], Vec<(usize, usize, u8)>) {
+fn compute_connected_and_frontier(
+    grid: &[[TempleTile; 9]; 9],
+) -> ([[bool; 9]; 9], Vec<(usize, usize, u8, RoomClass)>) {
     let mut connected = [[false; 9]; 9];
     let mut q = VecDeque::new();
     connected[0][4] = true;
@@ -129,7 +205,12 @@ fn compute_connected_and_frontier(grid: &[[TempleTile; 9]; 9]) -> ([[bool; 9]; 9
             let nv = v as i32 + dv;
             if (0..9).contains(&nu) && (0..9).contains(&nv) {
                 let (nu, nv) = (nu as usize, nv as usize);
-                if !connected[nu][nv] && grid[nu][nv].kind == TileKind::Path {
+                let next = grid[nu][nv];
+                if !connected[nu][nv]
+                    && next.kind == TileKind::Path
+                    && (next.doors & opp_dir(d)) != 0
+                    && rooms_can_connect(cur.room_class, next.room_class)
+                {
                     connected[nu][nv] = true;
                     q.push_back((nu, nv));
                 }
@@ -137,7 +218,7 @@ fn compute_connected_and_frontier(grid: &[[TempleTile; 9]; 9]) -> ([[bool; 9]; 9
         }
     }
 
-    // Open frontier: empty cells adjacent to a connected Path tile with an open door pointing into them
+    // Open frontier: empty cells adjacent to a connected tile with an open door pointing into them
     let mut frontier = Vec::new();
     for u in 0..9 {
         for v in 0..9 {
@@ -155,7 +236,7 @@ fn compute_connected_and_frontier(grid: &[[TempleTile; 9]; 9]) -> ([[bool; 9]; 9
                 if (0..9).contains(&nu) && (0..9).contains(&nv) {
                     let (nu, nv) = (nu as usize, nv as usize);
                     if grid[nu][nv].kind == TileKind::Empty {
-                        frontier.push((nu, nv, opp_dir(d)));
+                        frontier.push((nu, nv, opp_dir(d), cur.room_class));
                     }
                 }
             }
@@ -168,7 +249,7 @@ fn compute_connected_and_frontier(grid: &[[TempleTile; 9]; 9]) -> ([[bool; 9]; 9
 fn bfs_to_goal_from_frontier(
     grid: &[[TempleTile; 9]; 9],
     connected: &[[bool; 9]; 9],
-    frontier: &[(usize, usize, u8)],
+    frontier: &[(usize, usize, u8, RoomClass)],
 ) -> (usize, Vec<(usize, usize)>) {
     let goal = (8usize, 4usize);
     if connected[goal.0][goal.1] && (grid[goal.0][goal.1].doors & DIR_NE) != 0 {
@@ -179,7 +260,7 @@ fn bfs_to_goal_from_frontier(
     let mut parent: [[Option<(usize, usize)>; 9]; 9] = [[None; 9]; 9];
     let mut bq = VecDeque::new();
 
-    for &(fu, fv, _) in frontier {
+    for &(fu, fv, _, _) in frontier {
         if dist[fu][fv] == usize::MAX {
             dist[fu][fv] = 1;
             bq.push_back((fu, fv));
@@ -286,17 +367,20 @@ fn search_best_placements(
     }
 
     // Sort frontier cells by Manhattan distance to (8, 4) and keep the top 3 distinct cells
-    frontier.sort_by_key(|&(fu, fv, _)| (8i32 - fu as i32).abs() + (fv as i32 - 4).abs());
-    let mut top_cells: Vec<(usize, usize, u8)> = Vec::with_capacity(3);
-    for &(fu, fv, in_dir) in &frontier {
-        if let Some(existing) = top_cells.iter_mut().find(|c| c.0 == fu && c.1 == fv) {
-            existing.2 |= in_dir;
-        } else if top_cells.len() < 3 {
-            top_cells.push((fu, fv, in_dir));
+    frontier.sort_by_key(|&(fu, fv, _, _)| (8i32 - fu as i32).abs() + (fv as i32 - 4).abs());
+    let mut top_entries: Vec<(usize, usize, u8, RoomClass)> = Vec::new();
+    let mut distinct_cells: Vec<(usize, usize)> = Vec::with_capacity(3);
+    for &(fu, fv, in_dir, from_class) in &frontier {
+        if !distinct_cells.contains(&(fu, fv)) {
+            if distinct_cells.len() >= 3 {
+                continue;
+            }
+            distinct_cells.push((fu, fv));
         }
+        top_entries.push((fu, fv, in_dir, from_class));
     }
 
-    let mut tried_content_room = false;
+    let mut seen_kinds: Vec<(RoomClass, u8)> = Vec::new();
     for ci in 0..cards.len() {
         if used[ci] {
             continue;
@@ -305,27 +389,31 @@ fn search_best_placements(
         if card.is_path && card.doors == 0 {
             continue;
         }
-        if !card.is_path {
-            if tried_content_room {
-                continue;
-            }
-            tried_content_room = true;
-        }
+        let class = classify_room(&card.name, card.is_path);
         let card_doors = if card.is_path { card.doors } else { DIR_ALL };
+        if seen_kinds.contains(&(class, card_doors)) {
+            continue;
+        }
+        seen_kinds.push((class, card_doors));
         let next_rooms = if card.is_path { cur_rooms } else { cur_rooms + 1 };
 
-        for &(fu, fv, in_mask) in &top_cells {
-            if (card_doors & in_mask) == 0 {
+        let mut placed_on: Vec<(usize, usize)> = Vec::new();
+        for &(fu, fv, in_dir, from_class) in &top_entries {
+            if placed_on.contains(&(fu, fv)) {
                 continue;
             }
-            // Must have at least one OTHER open exit besides the entry side to actually advance
-            if (card_doors & !in_mask) == 0 {
+            if (card_doors & in_dir) == 0 || (card_doors & !in_dir) == 0 {
                 continue;
             }
+            if !rooms_can_connect(from_class, class) {
+                continue;
+            }
+            placed_on.push((fu, fv));
 
             let prev_tile = grid[fu][fv];
             grid[fu][fv].kind = TileKind::Path;
             grid[fu][fv].doors = card_doors;
+            grid[fu][fv].room_class = class;
             used[ci] = true;
             cur_seq.push((ci, fu, fv));
 
@@ -421,6 +509,7 @@ pub fn solve_fastest_to_atziri(
         let placed_doors = if c.is_path { c.doors } else { DIR_ALL };
         final_grid[u][v].kind = TileKind::Path;
         final_grid[u][v].doors = placed_doors;
+        final_grid[u][v].room_class = classify_room(&c.name, c.is_path);
         let label_name = if c.is_path {
             format!("{} ({})", c.name, doors_label(c.doors))
         } else {
@@ -540,16 +629,34 @@ mod tests {
         ];
 
         let plan = solve_fastest_to_atziri(&grid, &cards, (1627, 309));
-        // Step 1 must prioritize the straight NE+SW Path card (slot 3) on (3,4) over Content Rooms,
-        // L-turn SW+SE (slot 0) must NEVER be placed on (3,4) or (4,4), and Content Rooms continue (4,4)->(5,4).
+        // Bronzeworks (slot 1) -> Path NE+SW (slot 3) -> Guardhouse (slot 5) reaches 3 steps (rem=3),
+        // because Path bridges Bronzeworks into Guardhouse. L-turn SW+SE (slot 0) is NEVER placed.
         assert_eq!(plan.steps.len(), 3);
-        assert_eq!(plan.steps[0].card_slot, 3);
+        assert_eq!(plan.steps[1].card_slot, 3);
         assert_eq!((plan.steps[0].target_u, plan.steps[0].target_v), (3, 4));
         assert_eq!((plan.steps[1].target_u, plan.steps[1].target_v), (4, 4));
         assert_eq!((plan.steps[2].target_u, plan.steps[2].target_v), (5, 4));
         assert!(plan.steps.iter().all(|s| s.card_slot != 0));
         assert_eq!(plan.remaining_steps_to_atziri, 3); // (6,4)..(8,4)
         assert_eq!(plan.synergy_tips.len(), 2);
+    }
+
+    #[test]
+    fn test_unrelated_content_rooms_never_chain_while_synergy_rooms_do() {
+        let mut grid = empty_grid();
+        grid[0][4] = TempleTile { kind: TileKind::Path, doors: DIR_NE, ..grid[0][4] };
+        let cards = vec![
+            RoomCard { slot: 0, name: "Bronzeworks".into(), is_path: false, doors: DIR_ALL, screen_x: 295, screen_y: 256 },
+            RoomCard { slot: 1, name: "Commander's Chamber".into(), is_path: false, doors: DIR_ALL, screen_x: 295, screen_y: 370 },
+            RoomCard { slot: 2, name: "Guardhouse".into(), is_path: false, doors: DIR_ALL, screen_x: 295, screen_y: 484 },
+            RoomCard { slot: 3, name: "Prosthetic Research".into(), is_path: false, doors: DIR_ALL, screen_x: 295, screen_y: 598 },
+        ];
+
+        let plan = solve_fastest_to_atziri(&grid, &cards, (1627, 309));
+        // Commander -> Guardhouse -> Prosthetic Research chain legally (3 steps), Bronzeworks is NOT chained!
+        assert_eq!(plan.steps.len(), 3);
+        assert!(plan.steps.iter().all(|s| s.card_slot != 0));
+        assert_eq!(plan.remaining_steps_to_atziri, 5);
     }
 
     #[test]

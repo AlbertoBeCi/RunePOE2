@@ -3,15 +3,16 @@ use crate::config::{
 };
 use crate::parser::DetectedPanel;
 use crate::prices::{format_price, format_unit_price};
+use crate::temple_solver::TemplePlan;
 use std::sync::{Arc, Mutex};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-    FillRect, InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
-    DT_VCENTER, FF_DONTCARE, FW_BOLD, FW_SEMIBOLD, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
-    TRANSPARENT,
+    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse,
+    EndPaint, FillRect, InvalidateRect, LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode,
+    SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, FW_SEMIBOLD,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -21,9 +22,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetSystemMetrics,
     PostQuitMessage, RegisterClassW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
-    TranslateMessage, HWND_TOPMOST, LWA_ALPHA, LWA_COLORKEY, MSG, SM_CXSCREEN, SWP_NOACTIVATE,
-    SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_DESTROY, WM_HOTKEY, WM_PAINT, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    TranslateMessage, HWND_TOPMOST, LWA_ALPHA, LWA_COLORKEY, MSG, SM_CXSCREEN, SM_CYSCREEN,
+    SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_DESTROY, WM_HOTKEY, WM_PAINT,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 pub const WM_APP_UPDATE_OVERLAY: u32 = WM_APP + 1;
@@ -44,6 +46,7 @@ const HEADER_HEIGHT: i32 = 28;
 #[derive(Debug, Clone)]
 pub struct OverlayState {
     pub panel: Option<DetectedPanel>,
+    pub temple: Option<TemplePlan>,
     pub league: String,
     pub cache_age: String,
     pub last_updated: String,
@@ -339,14 +342,30 @@ unsafe extern "system" fn wnd_proc(
 }
 
 unsafe fn reposition_and_show(hwnd: HWND) {
-    let (panel_opt, offset_x) = {
+    let (panel_opt, temple_opt, offset_x) = {
         let guard = OVERLAY_SHARED.lock().unwrap();
         let Some(shared) = guard.as_ref() else {
             return;
         };
         let st = shared.state.lock().unwrap();
-        (st.panel.clone(), shared.offset_x)
+        (st.panel.clone(), st.temple.clone(), shared.offset_x)
     };
+
+    if temple_opt.is_some() {
+        let screen_w = GetSystemMetrics(SM_CXSCREEN).max(800);
+        let screen_h = GetSystemMetrics(SM_CYSCREEN).max(600);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            screen_w,
+            screen_h,
+            SWP_NOACTIVATE,
+        );
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        return;
+    }
 
     let Some(panel) = panel_opt else {
         let _ = ShowWindow(hwnd, SW_HIDE);
@@ -405,6 +424,12 @@ unsafe fn paint_overlay(hwnd: HWND) {
         let _ = EndPaint(hwnd, &ps);
         return;
     };
+
+    if let Some(plan) = state.temple {
+        paint_temple_overlay(hdc, &client, &plan);
+        let _ = EndPaint(hwnd, &ps);
+        return;
+    }
 
     let Some(panel) = state.panel else {
         let _ = EndPaint(hwnd, &ps);
@@ -565,4 +590,161 @@ unsafe fn paint_overlay(hwnd: HWND) {
     let _ = DeleteObject(font_header);
     let _ = DeleteObject(font_price);
     let _ = EndPaint(hwnd, &ps);
+}
+
+unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: &RECT, plan: &TemplePlan) {
+    let font_num = CreateFontW(
+        20,
+        0,
+        0,
+        0,
+        FW_BOLD.0 as i32,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET.0 as u32,
+        OUT_DEFAULT_PRECIS.0 as u32,
+        CLIP_DEFAULT_PRECIS.0 as u32,
+        CLEARTYPE_QUALITY.0 as u32,
+        (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+        w!("Segoe UI"),
+    );
+    let font_hdr = CreateFontW(
+        16,
+        0,
+        0,
+        0,
+        FW_SEMIBOLD.0 as i32,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET.0 as u32,
+        OUT_DEFAULT_PRECIS.0 as u32,
+        CLIP_DEFAULT_PRECIS.0 as u32,
+        CLEARTYPE_QUALITY.0 as u32,
+        (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+        w!("Segoe UI"),
+    );
+
+    SetBkMode(hdc, TRANSPARENT);
+    let old_font = SelectObject(hdc, font_hdr);
+
+    // Top-center status pill
+    let cw = client.right - client.left;
+    let pill_w = 430;
+    let pill_x = (cw - pill_w) / 2;
+    let bg_hdr = CreateSolidBrush(rgb(14, 16, 22));
+    let pen_hdr = CreatePen(PS_SOLID, 2, rgb(235, 192, 75));
+    let ob = SelectObject(hdc, bg_hdr);
+    let op = SelectObject(hdc, pen_hdr);
+    let _ = RoundRect(hdc, pill_x, 12, pill_x + pill_w, 42, 10, 10);
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    let _ = DeleteObject(bg_hdr);
+    let _ = DeleteObject(pen_hdr);
+
+    SetTextColor(hdc, rgb(255, 222, 115));
+    let hdr_str = if plan.remaining_steps_to_atziri == 0 {
+        "RunePOE2 · ¡Ruta directa a Atziri conectada! | Clic/Esc".to_string()
+    } else {
+        format!(
+            "RunePOE2 · Ruta a Atziri: {} pasos restantes | Clic/Esc",
+            plan.remaining_steps_to_atziri
+        )
+    };
+    let mut hdr_rect = RECT {
+        left: pill_x + 10,
+        top: 12,
+        right: pill_x + pill_w - 10,
+        bottom: 42,
+    };
+    let mut hdr_wide: Vec<u16> = hdr_str.encode_utf16().collect();
+    DrawTextW(
+        hdc,
+        &mut hdr_wide,
+        &mut hdr_rect,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+    );
+
+    // Draw golden route polyline toward Atziri
+    if plan.route_points.len() >= 2 {
+        let route_pen = CreatePen(PS_SOLID, 3, rgb(245, 200, 70));
+        let op = SelectObject(hdc, route_pen);
+        let (x0, y0) = plan.route_points[0];
+        let _ = MoveToEx(hdc, x0, y0, None);
+        for &(px, py) in &plan.route_points[1..] {
+            let _ = LineTo(hdc, px, py);
+        }
+        SelectObject(hdc, op);
+        let _ = DeleteObject(route_pen);
+    }
+
+    // Draw numbered step circles on the 9x9 grid AND next to matching Room Cards
+    SelectObject(hdc, font_num);
+    for step in &plan.steps {
+        let label = format!("{}", step.step_num);
+
+        // 1) Target tile badge on the 9x9 Temple grid
+        let bg_tile = CreateSolidBrush(rgb(22, 24, 32));
+        let pen_tile = CreatePen(PS_SOLID, 3, rgb(255, 215, 85));
+        let ob = SelectObject(hdc, bg_tile);
+        let op = SelectObject(hdc, pen_tile);
+        let _ = Ellipse(
+            hdc,
+            step.target_x - 16,
+            step.target_y - 16,
+            step.target_x + 16,
+            step.target_y + 16,
+        );
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        let _ = DeleteObject(bg_tile);
+        let _ = DeleteObject(pen_tile);
+
+        SetTextColor(hdc, rgb(255, 225, 110));
+        let mut tr = RECT {
+            left: step.target_x - 16,
+            top: step.target_y - 16,
+            right: step.target_x + 16,
+            bottom: step.target_y + 16,
+        };
+        let mut tw: Vec<u16> = label.encode_utf16().collect();
+        DrawTextW(
+            hdc,
+            &mut tw,
+            &mut tr,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+
+        // 2) Matching card badge on the left Room Cards panel
+        let cx = step.card_x + 48;
+        let cy = step.card_y;
+        let bg_card = CreateSolidBrush(rgb(36, 30, 16));
+        let pen_card = CreatePen(PS_SOLID, 2, rgb(255, 215, 85));
+        let ob = SelectObject(hdc, bg_card);
+        let op = SelectObject(hdc, pen_card);
+        let _ = RoundRect(hdc, cx - 18, cy - 15, cx + 18, cy + 15, 8, 8);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        let _ = DeleteObject(bg_card);
+        let _ = DeleteObject(pen_card);
+
+        let mut cr = RECT {
+            left: cx - 18,
+            top: cy - 15,
+            right: cx + 18,
+            bottom: cy + 15,
+        };
+        let mut cw_txt: Vec<u16> = label.encode_utf16().collect();
+        DrawTextW(
+            hdc,
+            &mut cw_txt,
+            &mut cr,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+    }
+
+    SelectObject(hdc, old_font);
+    let _ = DeleteObject(font_num);
+    let _ = DeleteObject(font_hdr);
 }

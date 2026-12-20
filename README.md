@@ -12,7 +12,7 @@
 
 ---
 
-Programa nativo en **Rust** para Windows con **interfaz gráfica oscura**, icono propio, análisis en directo de **Runeshape Combinations** (Expedition) de *Path of Exile 2*, guía de **Rumores de Expedition (1.0)** ordenada de mejor a peor, caché de `poe.ninja` cada **2 horas** y **auto-updater integrado** vía GitHub Releases.
+Programa nativo en **Rust** para Windows con **interfaz gráfica oscura**, icono propio, análisis en directo de **Runeshape Combinations** (Expedition) y **Templo de Alva / Atziri** (ruta más rápida sobre el tablero 9×9), guía de **Rumores de Expedition (1.0)**, caché de `poe.ninja` cada **2 horas** y **auto-updater integrado** vía GitHub Releases.
 
 ## Requisitos
 - Windows 10 / 11 (usa **Windows OCR** nativo y Win32 GDI; no requiere instalar Tesseract ni dependencias externas).

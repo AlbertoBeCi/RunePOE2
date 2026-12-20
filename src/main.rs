@@ -9,6 +9,8 @@ mod parser;
 mod prices;
 mod rumours;
 mod runeshape_items;
+mod temple_solver;
+mod temple_vision;
 mod updater;
 
 use crate::config::{cache_path, Config};
@@ -109,9 +111,12 @@ fn main() {
     let cfg = Config::load_or_create();
 
     let args: Vec<String> = std::env::args().collect();
-    let is_cli = args
-        .iter()
-        .any(|a| matches!(a.as_str(), "--check-update" | "--refresh-only" | "--test-image"));
+    let is_cli = args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "--check-update" | "--refresh-only" | "--test-image" | "--test-temple"
+        )
+    });
     if is_cli {
         unsafe {
             let _ = AttachConsole(ATTACH_PARENT_PROCESS);
@@ -145,6 +150,43 @@ fn main() {
                     db.cache.rates.exalted_per_divine,
                     db.cache.rates.chaos_per_divine
                 );
+            }
+            Err(e) => {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if let Some(pos) = args.iter().position(|a| a == "--test-temple") {
+        let Some(path_str) = args.get(pos + 1) else {
+            eprintln!("Uso: runepolle --test-temple <ruta_imagen>");
+            std::process::exit(1);
+        };
+        match temple_vision::analyze_temple_file(&PathBuf::from(path_str)) {
+            Ok(plan) => {
+                println!(
+                    "[Templo] Atziri=({}, {}), pasos restantes={}, cartas recomendadas={}:",
+                    plan.atziri_x,
+                    plan.atziri_y,
+                    plan.remaining_steps_to_atziri,
+                    plan.steps.len()
+                );
+                for s in &plan.steps {
+                    println!(
+                        "  Paso {}: Carta #{} ({}) [{},{}] -> Casilla ({},{}) [{},{}]",
+                        s.step_num,
+                        s.card_slot + 1,
+                        s.card_name,
+                        s.card_x,
+                        s.card_y,
+                        s.target_u,
+                        s.target_v,
+                        s.target_x,
+                        s.target_y
+                    );
+                }
             }
             Err(e) => {
                 eprintln!("Error: {e}");
@@ -203,6 +245,7 @@ fn main() {
 
     let overlay_state = Arc::new(Mutex::new(OverlayState {
         panel: None,
+        temple: None,
         league: init_league.clone(),
         cache_age: init_age,
         last_updated: init_updated_short,
@@ -411,6 +454,7 @@ fn main() {
                             pinned_until_click = false;
                             if let Ok(mut st) = state_ref.lock() {
                                 st.panel = None;
+                                st.temple = None;
                                 st.pinned = false;
                             }
                             notify_overlay_update();
@@ -443,11 +487,12 @@ fn main() {
                 );
                 let was_visible = state_ref
                     .lock()
-                    .map(|s| s.panel.is_some())
+                    .map(|s| s.panel.is_some() || s.temple.is_some())
                     .unwrap_or(false);
                 if was_visible {
                     if let Ok(mut st) = state_ref.lock() {
                         st.panel = None;
+                        st.temple = None;
                         st.pinned = false;
                     }
                     notify_overlay_update();
@@ -481,6 +526,55 @@ fn main() {
                         continue;
                     }
                 };
+
+                if temple_vision::is_temple_console(&lines) {
+                    if let Some(plan) =
+                        temple_vision::analyze_temple_bgra(&cap.bgra, cap.width, cap.height, &lines)
+                    {
+                        let summary_rows: Vec<String> = if plan.steps.is_empty() {
+                            vec![format!(
+                                "Ruta a Atziri: {} pasos restantes (sin cartas en mano)",
+                                plan.remaining_steps_to_atziri
+                            )]
+                        } else {
+                            plan.steps
+                                .iter()
+                                .map(|s| {
+                                    format!(
+                                        "{}. {} (Carta #{}) -> Casilla ({},{})",
+                                        s.step_num,
+                                        s.card_name,
+                                        s.card_slot + 1,
+                                        s.target_u,
+                                        s.target_v
+                                    )
+                                })
+                                .collect()
+                        };
+                        let rem = plan.remaining_steps_to_atziri;
+
+                        pinned_until_click = true;
+                        pinned_at = Instant::now();
+                        prev_input_down = capture::is_dismiss_input_down();
+
+                        if let Ok(mut st) = state_ref.lock() {
+                            st.panel = None;
+                            st.temple = Some(plan);
+                            st.pinned = true;
+                        }
+                        notify_overlay_update();
+
+                        if let Ok(mut gst) = gui_ref.lock() {
+                            gst.last_rows = summary_rows;
+                            gst.status_kind = StatusKind::Ready;
+                            gst.status_text =
+                                format!("Templo: {rem} pasos hasta Atziri (fijo hasta clic)");
+                            gst.push_log(format!("Templo analizado ({rem} pasos a Atziri)"));
+                        }
+                        crate::gui::notify_gui_update();
+                        continue;
+                    }
+                }
 
                 let (detected, league, age, updated_short) = {
                     let db_guard = db_ref.read().unwrap();
@@ -601,6 +695,7 @@ fn main() {
 
                     if let Ok(mut st) = state_ref.lock() {
                         st.panel = Some(panel);
+                        st.temple = None;
                         st.league = league;
                         st.cache_age = age;
                         st.last_updated = updated_short;

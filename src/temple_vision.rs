@@ -34,7 +34,7 @@ fn px_rgb(bgra: &[u8], w: u32, h: u32, x: i32, y: i32) -> (u8, u8, u8) {
 }
 
 fn is_wall(r: u8, g: u8, b: u8) -> bool {
-    r > 48 && g > 38 && r.saturating_sub(b) > 14
+    r > 44 && g > 35 && r.saturating_sub(b) > 13
 }
 
 fn is_warm_gold(r: u8, g: u8, b: u8) -> bool {
@@ -107,6 +107,7 @@ fn has_corridor_exit(
     dv: i32,
     sx: f32,
     sy: f32,
+    min_hits: u32,
 ) -> bool {
     let rx = ((du - dv) as f32) * sx;
     let ry = ((-du - dv) as f32) * sy;
@@ -114,12 +115,13 @@ fn has_corridor_exit(
 
     let mut left_hits = 0u32;
     let mut right_hits = 0u32;
-    for &t in &[0.28f32, 0.36, 0.44] {
+    for &t in &[0.22f32, 0.30, 0.38, 0.46] {
         let bx = cx + rx * t;
         let by = cy + ry * t;
         let mut l_ok = false;
         let mut r_ok = false;
-        for &off in &[0.10f32, 0.16, 0.22, 0.28, 0.34] {
+        for k in 4..18 {
+            let off = (k as f32) * 0.02;
             let (lr, lg, lb) = px_rgb(
                 bgra,
                 w,
@@ -148,7 +150,69 @@ fn has_corridor_exit(
             right_hits += 1;
         }
     }
-    left_hits >= 2 && right_hits >= 2
+    left_hits >= min_hits && right_hits >= min_hits
+}
+
+fn refine_card_diamond(
+    bgra: &[u8],
+    w: u32,
+    h: u32,
+    approx_x: i32,
+    approx_y: i32,
+    rad: i32,
+) -> Option<(f32, f32, f32, f32)> {
+    let mut min_x = i32::MAX;
+    let mut max_x = i32::MIN;
+    let mut min_y = i32::MAX;
+    let mut max_y = i32::MIN;
+    let mut count = 0u32;
+
+    let y0 = (approx_y - rad).max(0);
+    let y1 = (approx_y + rad).min(h as i32 - 1);
+    let x0 = (approx_x - rad).max(0);
+    let x1 = (approx_x + rad).min(w as i32 - 1);
+
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let (r, g, b) = px_rgb(bgra, w, h, x, y);
+            if r > 65 && g > 50 && r.saturating_sub(b) > 20 {
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+                count += 1;
+            }
+        }
+    }
+
+    if count >= 25 && (max_x - min_x) >= 20 && (max_y - min_y) >= 20 {
+        let cx = (min_x + max_x) as f32 * 0.5;
+        let cy = (min_y + max_y) as f32 * 0.5;
+        let csx = (max_x - min_x) as f32 * 0.5;
+        let csy = (max_y - min_y) as f32 * 0.5;
+        Some((cx, cy, csx, csy))
+    } else {
+        None
+    }
+}
+
+fn card_center_bright_ratio(bgra: &[u8], w: u32, h: u32, cx: i32, cy: i32, rad: i32) -> f32 {
+    let mut bright = 0u32;
+    let mut total = 0u32;
+    for y in (cy - rad)..=(cy + rad) {
+        for x in (cx - rad)..=(cx + rad) {
+            let (r, g, b) = px_rgb(bgra, w, h, x, y);
+            total += 1;
+            if r.max(g).max(b) > 75 {
+                bright += 1;
+            }
+        }
+    }
+    if total == 0 {
+        1.0
+    } else {
+        bright as f32 / total as f32
+    }
 }
 
 fn detect_doors_two_wall(
@@ -159,18 +223,19 @@ fn detect_doors_two_wall(
     cy: f32,
     sx: f32,
     sy: f32,
+    min_hits: u32,
 ) -> u8 {
     let mut doors = 0u8;
-    if has_corridor_exit(bgra, w, h, cx, cy, 1, 0, sx, sy) {
+    if has_corridor_exit(bgra, w, h, cx, cy, 1, 0, sx, sy, min_hits) {
         doors |= DIR_NE;
     }
-    if has_corridor_exit(bgra, w, h, cx, cy, -1, 0, sx, sy) {
+    if has_corridor_exit(bgra, w, h, cx, cy, -1, 0, sx, sy, min_hits) {
         doors |= DIR_SW;
     }
-    if has_corridor_exit(bgra, w, h, cx, cy, 0, 1, sx, sy) {
+    if has_corridor_exit(bgra, w, h, cx, cy, 0, 1, sx, sy, min_hits) {
         doors |= DIR_NW;
     }
-    if has_corridor_exit(bgra, w, h, cx, cy, 0, -1, sx, sy) {
+    if has_corridor_exit(bgra, w, h, cx, cy, 0, -1, sx, sy, min_hits) {
         doors |= DIR_SE;
     }
     doors
@@ -239,8 +304,8 @@ pub fn analyze_temple_bgra(
         return None;
     }
     let hf = height as f32;
-    let sx = 0.04906 * hf;
-    let sy = 0.04193 * hf;
+    let sx = 0.0486 * hf;
+    let sy = 0.0414 * hf;
     let (atziri_x, atziri_y) = refine_atziri_center(bgra, width, height);
 
     let mut grid = [[TempleTile::default(); 9]; 9];
@@ -255,7 +320,7 @@ pub fn analyze_temple_bgra(
             let gold = count_gold_box(bgra, width, height, cx, cy, rad, 2);
             let sil = count_silver_box(bgra, width, height, cx, cy, rad - 2, 2);
             let red = count_red_banner(bgra, width, height, cx, cy, rad);
-            let doors = detect_doors_two_wall(bgra, width, height, cxf, cyf, sx, sy);
+            let doors = detect_doors_two_wall(bgra, width, height, cxf, cyf, sx, sy, 3);
 
             let kind = if u == 0 && v == 4 {
                 TileKind::Path
@@ -285,24 +350,16 @@ pub fn analyze_temple_bgra(
     }
 
     // Detect up to 6 Room Cards on the left side
-    let card_cx = 0.263 * hf;
-    let csx = 0.045 * hf;
-    let csy = 0.0385 * hf;
+    let approx_cx = (0.263 * hf).round() as i32;
+    let card_rad = (0.044 * hf).round().max(16.0) as i32;
     let mut cards = Vec::new();
     for slot in 0..6usize {
-        let card_cy = (0.2284 + (slot as f32) * 0.1021) * hf;
-        let border_gold = count_gold_box(
-            bgra,
-            width,
-            height,
-            card_cx.round() as i32,
-            card_cy.round() as i32,
-            22,
-            3,
-        );
-        if border_gold < 8 {
+        let approx_cy = ((0.2284 + (slot as f32) * 0.1021) * hf).round() as i32;
+        let Some((card_cx, card_cy, csx, csy)) =
+            refine_card_diamond(bgra, width, height, approx_cx, approx_cy, card_rad)
+        else {
             continue;
-        }
+        };
 
         let mut best_name = String::new();
         let mut best_dist = i32::MAX;
@@ -326,12 +383,25 @@ pub fn analyze_temple_bgra(
             best_name = format!("Room {}", slot + 1);
         }
 
-        let is_path = best_name.to_lowercase().contains("path");
-        let doors = if is_path {
-            detect_doors_two_wall(bgra, width, height, card_cx, card_cy, csx, csy)
-        } else {
-            DIR_ALL
-        };
+        let visual_doors =
+            detect_doors_two_wall(bgra, width, height, card_cx, card_cy, csx, csy, 2);
+        let center_rad = (0.012 * hf).round().max(6.0) as i32;
+        let bright_ratio = card_center_bright_ratio(
+            bgra,
+            width,
+            height,
+            card_cx.round() as i32,
+            card_cy.round() as i32,
+            center_rad,
+        );
+        let lower_name = best_name.to_lowercase();
+        let name_is_path = lower_name.contains("path");
+        let visual_is_path = bright_ratio < 0.20 && visual_doors.count_ones() >= 2;
+        let is_path = name_is_path || visual_is_path;
+        if is_path {
+            best_name = "Path".to_string();
+        }
+        let doors = if is_path { visual_doors } else { DIR_ALL };
 
         cards.push(RoomCard {
             slot,
@@ -390,4 +460,59 @@ pub fn analyze_temple_file(path: &Path) -> Result<TemplePlan, String> {
 
     analyze_temple_bgra(bgra, width, height, &ocr_lines)
         .ok_or_else(|| "No se pudo analizar el tablero del Templo".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_real_temple_screenshots_21_9_and_16_9() {
+        let samples = [
+            (
+                "21:9",
+                r"C:\Users\Muro\.gemini\antigravity\brain\ffc7b781-33c1-422e-bfc5-e33a69c7c916\.user_uploaded\media_1797805607224_e9a25ee9.jpg",
+            ),
+            (
+                "16:9",
+                r"C:\Users\Muro\.gemini\antigravity\brain\ffc7b781-33c1-422e-bfc5-e33a69c7c916\.user_uploaded\media_1797792416502_21009025.jpg",
+            ),
+        ];
+
+        for (label, raw_path) in samples {
+            let p = Path::new(raw_path);
+            if !p.exists() {
+                continue;
+            }
+            let plan = analyze_temple_file(p)
+                .unwrap_or_else(|e| panic!("{label} analyze_temple_file failed: {e}"));
+            assert!(
+                !plan.steps.is_empty(),
+                "{label}: expected >= 1 step, got 0 (rem={})",
+                plan.remaining_steps_to_atziri
+            );
+            assert_eq!(
+                plan.steps[0].card_slot, 3,
+                "{label}: expected Card #4 (slot 3), got slot {} ({})",
+                plan.steps[0].card_slot, plan.steps[0].card_name
+            );
+            assert_eq!(
+                (plan.steps[0].target_u, plan.steps[0].target_v),
+                (3, 4),
+                "{label}: expected target (3,4), got ({},{})",
+                plan.steps[0].target_u,
+                plan.steps[0].target_v
+            );
+            assert_eq!(
+                plan.remaining_steps_to_atziri, 5,
+                "{label}: expected 5 remaining steps, got {}",
+                plan.remaining_steps_to_atziri
+            );
+            assert!(
+                plan.route_points.len() >= 2,
+                "{label}: expected >= 2 route_points, got {}",
+                plan.route_points.len()
+            );
+        }
+    }
 }

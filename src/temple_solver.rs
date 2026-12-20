@@ -405,6 +405,9 @@ pub fn solve_fastest_to_atziri(
             }
         })
         .collect();
+    if route_points.is_empty() && grid[0][4].screen_x > 0 && grid[0][4].screen_y > 0 {
+        route_points.push((grid[0][4].screen_x, grid[0][4].screen_y));
+    }
     if atziri_xy.0 > 0 && atziri_xy.1 > 0 {
         route_points.push(atziri_xy);
     }
@@ -414,7 +417,7 @@ pub fn solve_fastest_to_atziri(
     } else if init_dist < usize::MAX {
         init_dist
     } else {
-        0
+        8
     };
 
     TemplePlan {

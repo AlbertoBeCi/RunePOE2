@@ -9,10 +9,10 @@ use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse,
-    EndPaint, FillRect, InvalidateRect, LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode,
-    SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, FW_SEMIBOLD,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
+    EndPaint, FillRect, GetStockObject, InvalidateRect, LineTo, MoveToEx, RoundRect, SelectObject,
+    SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE,
+    FW_BOLD, FW_SEMIBOLD, HOLLOW_BRUSH, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -629,15 +629,15 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
     SetBkMode(hdc, TRANSPARENT);
     let old_font = SelectObject(hdc, font_hdr);
 
-    // Top-center status pill
+    // Top-center status pill (placed below PoE 2's TEMPLE CONSOLE header)
     let cw = client.right - client.left;
-    let pill_w = 430;
+    let pill_w = 500;
     let pill_x = (cw - pill_w) / 2;
     let bg_hdr = CreateSolidBrush(rgb(14, 16, 22));
     let pen_hdr = CreatePen(PS_SOLID, 2, rgb(235, 192, 75));
     let ob = SelectObject(hdc, bg_hdr);
     let op = SelectObject(hdc, pen_hdr);
-    let _ = RoundRect(hdc, pill_x, 12, pill_x + pill_w, 42, 10, 10);
+    let _ = RoundRect(hdc, pill_x, 56, pill_x + pill_w, 90, 10, 10);
     SelectObject(hdc, ob);
     SelectObject(hdc, op);
     let _ = DeleteObject(bg_hdr);
@@ -658,10 +658,10 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
         )
     };
     let mut hdr_rect = RECT {
-        left: pill_x + 10,
-        top: 12,
-        right: pill_x + pill_w - 10,
-        bottom: 42,
+        left: pill_x + 12,
+        top: 56,
+        right: pill_x + pill_w - 12,
+        bottom: 90,
     };
     let mut hdr_wide: Vec<u16> = hdr_str.encode_utf16().collect();
     DrawTextW(
@@ -673,7 +673,7 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
 
     // Draw golden route polyline toward Atziri
     if plan.route_points.len() >= 2 {
-        let route_pen = CreatePen(PS_SOLID, 3, rgb(245, 200, 70));
+        let route_pen = CreatePen(PS_SOLID, 4, rgb(250, 208, 72));
         let op = SelectObject(hdc, route_pen);
         let (x0, y0) = plan.route_points[0];
         let _ = MoveToEx(hdc, x0, y0, None);
@@ -682,6 +682,24 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
         }
         SelectObject(hdc, op);
         let _ = DeleteObject(route_pen);
+    }
+
+    // Draw target ring around Atziri
+    if plan.atziri_x > 0 && plan.atziri_y > 0 {
+        let hollow = GetStockObject(HOLLOW_BRUSH);
+        let ring_pen = CreatePen(PS_SOLID, 3, rgb(255, 215, 85));
+        let ob = SelectObject(hdc, hollow);
+        let op = SelectObject(hdc, ring_pen);
+        let _ = Ellipse(
+            hdc,
+            plan.atziri_x - 22,
+            plan.atziri_y - 22,
+            plan.atziri_x + 22,
+            plan.atziri_y + 22,
+        );
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        let _ = DeleteObject(ring_pen);
     }
 
     // Draw numbered step circles on the 9x9 grid AND next to matching Room Cards
@@ -696,10 +714,10 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
         let op = SelectObject(hdc, pen_tile);
         let _ = Ellipse(
             hdc,
-            step.target_x - 16,
-            step.target_y - 16,
-            step.target_x + 16,
-            step.target_y + 16,
+            step.target_x - 18,
+            step.target_y - 18,
+            step.target_x + 18,
+            step.target_y + 18,
         );
         SelectObject(hdc, ob);
         SelectObject(hdc, op);
@@ -708,10 +726,10 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
 
         SetTextColor(hdc, rgb(255, 225, 110));
         let mut tr = RECT {
-            left: step.target_x - 16,
-            top: step.target_y - 16,
-            right: step.target_x + 16,
-            bottom: step.target_y + 16,
+            left: step.target_x - 18,
+            top: step.target_y - 18,
+            right: step.target_x + 18,
+            bottom: step.target_y + 18,
         };
         let mut tw: Vec<u16> = label.encode_utf16().collect();
         DrawTextW(
@@ -722,23 +740,23 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
         );
 
         // 2) Matching card badge on the left Room Cards panel
-        let cx = step.card_x + 48;
+        let cx = step.card_x + 56;
         let cy = step.card_y;
         let bg_card = CreateSolidBrush(rgb(36, 30, 16));
         let pen_card = CreatePen(PS_SOLID, 2, rgb(255, 215, 85));
         let ob = SelectObject(hdc, bg_card);
         let op = SelectObject(hdc, pen_card);
-        let _ = RoundRect(hdc, cx - 18, cy - 15, cx + 18, cy + 15, 8, 8);
+        let _ = RoundRect(hdc, cx - 22, cy - 16, cx + 22, cy + 16, 8, 8);
         SelectObject(hdc, ob);
         SelectObject(hdc, op);
         let _ = DeleteObject(bg_card);
         let _ = DeleteObject(pen_card);
 
         let mut cr = RECT {
-            left: cx - 18,
-            top: cy - 15,
-            right: cx + 18,
-            bottom: cy + 15,
+            left: cx - 22,
+            top: cy - 16,
+            right: cx + 22,
+            bottom: cy + 16,
         };
         let mut cw_txt: Vec<u16> = label.encode_utf16().collect();
         DrawTextW(

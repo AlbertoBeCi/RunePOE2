@@ -51,6 +51,8 @@ pub fn doors_label(doors: u8) -> String {
 pub enum TileKind {
     Empty,
     Path,
+    Guardhouse,
+    Commander,
     ContentRoom,
     Architect,
 }
@@ -60,6 +62,8 @@ pub enum TileKind {
 pub struct TempleTile {
     pub kind: TileKind,
     pub doors: u8,
+    /// PoE 2 live placement highlight: 0 = none/blocked, 1 = dim green valid, 2 = bright green synergy
+    pub valid_green: u8,
     pub screen_x: i32,
     pub screen_y: i32,
 }
@@ -69,6 +73,7 @@ impl Default for TempleTile {
         Self {
             kind: TileKind::Empty,
             doors: 0,
+            valid_green: 0,
             screen_x: 0,
             screen_y: 0,
         }
@@ -354,6 +359,27 @@ fn search_best_placements(
     }
 }
 
+fn is_guardhouse_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.contains("guardhouse")
+        || lower.contains("uardhouse")
+        || lower.contains("guard")
+        || lower.contains("garrison")
+}
+
+fn is_commander_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.contains("commander") || lower.contains("ommander")
+}
+
+fn is_bronzeworks_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.contains("bronzeworks")
+        || lower.contains("bronziworks")
+        || lower.contains("bronzlworks")
+        || lower.contains("smithy")
+}
+
 pub fn build_synergy_tips(cards: &[RoomCard]) -> Vec<String> {
     let mut tips = Vec::new();
     for c in cards {
@@ -361,11 +387,15 @@ pub fn build_synergy_tips(cards: &[RoomCard]) -> Vec<String> {
             continue;
         }
         let lower = c.name.to_lowercase();
-        let tip = if lower.contains("guardhouse") || lower.contains("garrison") {
-            format!("{} (#{}): ponla junto a Commander o Synthflesh/Spymaster", c.name, c.slot + 1)
-        } else if lower.contains("commander") {
+        let tip = if is_guardhouse_name(&c.name) {
+            format!(
+                "{} (#{}): NO pegarla a otra Guardhouse; ponla junto a Commander (T3) o Prosthetic/Synthflesh",
+                c.name,
+                c.slot + 1
+            )
+        } else if is_commander_name(&c.name) {
             format!("{} (#{}): ponla junto a Guardhouse para subir Tier", c.name, c.slot + 1)
-        } else if lower.contains("bronzeworks") || lower.contains("smithy") {
+        } else if is_bronzeworks_name(&c.name) {
             format!("{} (#{}): ponla en rango de Generator / Golem Works", c.name, c.slot + 1)
         } else if lower.contains("prosthetic") || lower.contains("synthflesh") {
             format!("{} (#{}): ponla junto a Guardhouse (Transcendent) o Generator", c.name, c.slot + 1)
@@ -456,6 +486,7 @@ pub fn solve_fastest_to_atziri(
     let chosen_path = if !post_path.is_empty() { post_path } else { init_path };
 
     // Place Content Room cards on non-blocking side tiles (never on the golden Atziri route)
+    // If PoE 2 green highlights are visible for the selected (single) card, use them as ground truth!
     let mut route_set: HashSet<(usize, usize)> = chosen_path.iter().copied().collect();
     route_set.insert((8, 4));
     let mut claimed: HashSet<(usize, usize)> = HashSet::new();
@@ -463,21 +494,71 @@ pub fn solve_fastest_to_atziri(
         claimed.insert((s.target_u, s.target_v));
     }
 
+    let has_green_highlights = (0..9usize)
+        .any(|u| (0..9usize).any(|v| grid[u][v].kind == TileKind::Empty && grid[u][v].valid_green > 0));
+    let use_live_green = has_green_highlights && cards.iter().filter(|c| !c.is_path).count() == 1;
+
     for c in cards {
         if c.is_path {
             continue;
         }
+        let is_guardhouse = is_guardhouse_name(&c.name);
+        let is_commander = is_commander_name(&c.name);
+
         let mut best_cell: Option<(i32, usize, usize)> = None;
         for u in 0..9usize {
             for v in 0..9usize {
-                if final_grid[u][v].kind != TileKind::Empty
-                    || route_set.contains(&(u, v))
-                    || claimed.contains(&(u, v))
-                {
+                if final_grid[u][v].kind != TileKind::Empty || claimed.contains(&(u, v)) {
+                    continue;
+                }
+                let green = grid[u][v].valid_green;
+                let on_route = route_set.contains(&(u, v));
+
+                if use_live_green {
+                    if green == 0 {
+                        continue;
+                    }
+                    // Prefer bright green (synergy/upgrade) and tiles off the golden route
+                    let mut score = if green >= 2 { 100 } else { 20 };
+                    if !on_route {
+                        score += 15;
+                    }
+                    // Tie-break: avoid touching Guardhouse when placing Guardhouse if a clean synergy tile exists
+                    let mut adj_guardhouse = false;
+                    let mut adj_commander = false;
+                    for &d in &ALL_DIRS {
+                        let (du, dv) = dir_delta(d);
+                        let nu = u as i32 + du;
+                        let nv = v as i32 + dv;
+                        if (0..9).contains(&nu) && (0..9).contains(&nv) {
+                            match final_grid[nu as usize][nv as usize].kind {
+                                TileKind::Guardhouse => adj_guardhouse = true,
+                                TileKind::Commander => adj_commander = true,
+                                _ => {}
+                            }
+                        }
+                    }
+                    if is_guardhouse && adj_commander {
+                        score += 30;
+                    }
+                    if is_guardhouse && adj_guardhouse {
+                        score -= 20;
+                    }
+                    score -= (v as i32 - 4).abs();
+                    if best_cell.map_or(true, |(bs, _, _)| score > bs) {
+                        best_cell = Some((score, u, v));
+                    }
+                    continue;
+                }
+
+                if on_route {
                     continue;
                 }
                 let mut score = 0i32;
                 let mut has_anchor = false;
+                let mut adj_guardhouse = false;
+                let mut adj_commander = false;
+                let mut adj_other_room = false;
                 for &d in &ALL_DIRS {
                     let (du, dv) = dir_delta(d);
                     let nu = u as i32 + du;
@@ -485,15 +566,44 @@ pub fn solve_fastest_to_atziri(
                     if (0..9).contains(&nu) && (0..9).contains(&nv) {
                         let (nu, nv) = (nu as usize, nv as usize);
                         let nb = final_grid[nu][nv];
-                        if nb.kind == TileKind::ContentRoom {
-                            score += 20;
-                            has_anchor = true;
-                        } else if post_conn[nu][nv] && (nb.doors & opp_dir(d)) != 0 {
-                            score += 10;
-                            has_anchor = true;
+                        match nb.kind {
+                            TileKind::Guardhouse => adj_guardhouse = true,
+                            TileKind::Commander => adj_commander = true,
+                            TileKind::ContentRoom => adj_other_room = true,
+                            TileKind::Path if post_conn[nu][nv] && (nb.doors & opp_dir(d)) != 0 => {
+                                score += 10;
+                                has_anchor = true;
+                            }
+                            _ => {}
                         }
                     }
                 }
+                // Hard rule: never place Guardhouse next to another Guardhouse (unless Commander synergy allows it)
+                if is_guardhouse {
+                    if adj_guardhouse && !adj_commander {
+                        continue;
+                    }
+                    if adj_commander {
+                        score += 35;
+                        has_anchor = true;
+                        if adj_guardhouse {
+                            score -= 15;
+                        }
+                    }
+                    // Do not blindly suggest placing Guardhouse next to unrelated ContentRoom (like Bronzeworks)
+                } else if is_commander {
+                    if adj_commander {
+                        continue;
+                    }
+                    if adj_guardhouse {
+                        score += 35;
+                        has_anchor = true;
+                    }
+                } else if adj_other_room || adj_commander {
+                    score += 15;
+                    has_anchor = true;
+                }
+
                 if !has_anchor {
                     continue;
                 }
@@ -681,5 +791,53 @@ mod tests {
         // No Path cards => 0 highway steps; no Content Room may be placed on the golden route (1,4)..(8,4)
         assert!(plan.steps.iter().all(|s| s.is_side_room));
         assert!(plan.steps.iter().all(|s| s.target_v != 4));
+    }
+
+    #[test]
+    fn test_guardhouse_never_placed_next_to_another_guardhouse() {
+        let mut grid = empty_grid();
+        grid[0][4] = TempleTile { kind: TileKind::Path, doors: DIR_NE, ..grid[0][4] };
+        grid[2][7] = TempleTile { kind: TileKind::Guardhouse, ..grid[2][7] };
+        grid[3][6] = TempleTile { kind: TileKind::Guardhouse, ..grid[3][6] };
+        grid[3][7] = TempleTile { kind: TileKind::Commander, ..grid[3][7] };
+
+        let cards = vec![RoomCard {
+            slot: 0,
+            name: "Guardhouse".into(),
+            is_path: false,
+            doors: DIR_ALL,
+            screen_x: 218,
+            screen_y: 404,
+        }];
+
+        let plan = solve_fastest_to_atziri(&grid, &cards, (1627, 309));
+        assert_eq!(plan.steps.len(), 1);
+        let pos = (plan.steps[0].target_u, plan.steps[0].target_v);
+        // Must pick (3,8) or (4,7) next to Commander (3,7), NEVER (2,8) or (4,6) next to Guardhouse!
+        assert!(
+            pos == (3, 8) || pos == (4, 7),
+            "expected Guardhouse next to Commander at (3,8) or (4,7), got {pos:?}"
+        );
+    }
+
+    #[test]
+    fn test_green_synergy_highlights_override_side_room_choice() {
+        let mut grid = empty_grid();
+        grid[0][4] = TempleTile { kind: TileKind::Path, doors: DIR_NE | DIR_SE, ..grid[0][4] };
+        grid[0][3].valid_green = 1; // dim green
+        grid[3][8].valid_green = 2; // bright green synergy!
+
+        let cards = vec![RoomCard {
+            slot: 0,
+            name: "Guardhouse".into(),
+            is_path: false,
+            doors: DIR_ALL,
+            screen_x: 218,
+            screen_y: 404,
+        }];
+
+        let plan = solve_fastest_to_atziri(&grid, &cards, (1627, 309));
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!((plan.steps[0].target_u, plan.steps[0].target_v), (3, 8));
     }
 }

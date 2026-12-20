@@ -27,9 +27,19 @@ pub const TEMPLE_GUIDE: &[TempleGuideEntry] = &[
         detail: "Pon salas de contenido a máximo 1 casilla de tu autopista principal para evitar que se destruyan.",
     },
     TempleGuideEntry {
+        tag: "REGLA",
+        title: "No pongas 2 Guardhouse pegadas",
+        detail: "PoE 2 bloquea poner 2 salas iguales juntas (ej. Guardhouse al lado de Guardhouse). Rodéala a Commander (T3).",
+    },
+    TempleGuideEntry {
+        tag: "TIP",
+        title: "Selección verde del juego",
+        detail: "Si seleccionas una carta antes de pulsar F7, RunePOE2 lee los bordes verdes de PoE 2 (brillante = sinergia/mejora).",
+    },
+    TempleGuideEntry {
         tag: "SALA",
         title: "Guardhouse (Garrison)",
-        detail: "+Packs mágicos (+10/15/20%). Sube con Commander/Armoury. +Synthflesh=Transcendent, +Spymaster=Legion.",
+        detail: "+Packs mágicos (+10/15/20%). Sube con Commander/Armoury. +Prosthetic=Transcendent, +Spymaster=Legion.",
     },
     TempleGuideEntry {
         tag: "SALA",

@@ -62,23 +62,6 @@ fn count_gold_box(bgra: &[u8], w: u32, h: u32, cx: i32, cy: i32, rad: i32, step:
     cnt
 }
 
-fn count_red_banner(bgra: &[u8], w: u32, h: u32, cx: i32, cy: i32, rad: i32) -> u32 {
-    let mut cnt = 0u32;
-    let mut dy = -rad;
-    while dy <= rad {
-        let mut dx = -rad;
-        while dx <= rad {
-            let (r, g, b) = px_rgb(bgra, w, h, cx + dx, cy + dy);
-            if r > 70 && r.saturating_sub(g) > 30 && r.saturating_sub(b) > 35 {
-                cnt += 1;
-            }
-            dx += 2;
-        }
-        dy += 2;
-    }
-    cnt
-}
-
 fn count_silver_box(bgra: &[u8], w: u32, h: u32, cx: i32, cy: i32, rad: i32, step: i32) -> u32 {
     let mut cnt = 0u32;
     let mut dy = -rad;
@@ -94,6 +77,72 @@ fn count_silver_box(bgra: &[u8], w: u32, h: u32, cx: i32, cy: i32, rad: i32, ste
         dy += step;
     }
     cnt
+}
+
+/// Returns (avg_lum, red_ratio, silver_ratio) inside a tight centered box where Path tiles are dark
+/// and placed Content Rooms display their room icon.
+fn tile_center_stats(bgra: &[u8], w: u32, h: u32, cx: i32, cy: i32, rad: i32) -> (f32, f32, f32) {
+    let mut lum_sum = 0f32;
+    let mut red = 0u32;
+    let mut sil = 0u32;
+    let mut total = 0u32;
+    let mut dy = -rad;
+    while dy <= rad {
+        let mut dx = -rad;
+        while dx <= rad {
+            let (r, g, b) = px_rgb(bgra, w, h, cx + dx, cy + dy);
+            lum_sum += (r as f32 + g as f32 + b as f32) / 3.0;
+            if r > 70 && r.saturating_sub(g) > 30 && r.saturating_sub(b) > 35 {
+                red += 1;
+            }
+            if is_silver(r, g, b) {
+                sil += 1;
+            }
+            total += 1;
+            dx += 2;
+        }
+        dy += 2;
+    }
+    if total == 0 {
+        (0.0, 0.0, 0.0)
+    } else {
+        let tf = total as f32;
+        (lum_sum / tf, red as f32 / tf, sil as f32 / tf)
+    }
+}
+
+/// Detects PoE 2's live green placement highlights on an empty tile:
+/// 0 = not highlighted / forbidden, 1 = dim green valid, 2 = bright green synergy/upgrade.
+fn tile_green_level(bgra: &[u8], w: u32, h: u32, cxf: f32, cyf: f32, sx: f32, sy: f32) -> u8 {
+    let mut bright_edges = 0u32;
+    let mut dim_edges = 0u32;
+    for &(du, dv) in &[(0.35f32, 0.0f32), (-0.35, 0.0), (0.0, 0.35), (0.0, -0.35)] {
+        let ex = (cxf + (du - dv) * sx).round() as i32;
+        let ey = (cyf - (du + dv) * sy).round() as i32;
+        let mut max_g: i32 = 0;
+        for dy in -4..=4 {
+            for dx in -4..=4 {
+                let (r, g, b) = px_rgb(bgra, w, h, ex + dx, ey + dy);
+                let excess = g as i32 - r.max(b) as i32;
+                if excess > max_g {
+                    max_g = excess;
+                }
+            }
+        }
+        if max_g >= 16 {
+            bright_edges += 1;
+        }
+        if max_g >= 6 {
+            dim_edges += 1;
+        }
+    }
+    if bright_edges >= 2 {
+        2
+    } else if dim_edges >= 2 {
+        1
+    } else {
+        0
+    }
 }
 
 /// Checks whether a corridor with BOTH left and right parallel gold walls exits along (du, dv).
@@ -371,16 +420,22 @@ pub fn analyze_temple_bgra(
             let cy = cyf.round() as i32;
 
             let rad = (0.014 * hf).round().max(10.0) as i32;
+            let icon_rad = (0.009 * hf).round().max(6.0) as i32;
             let gold = count_gold_box(bgra, width, height, cx, cy, rad, 2);
             let sil = count_silver_box(bgra, width, height, cx, cy, rad - 2, 2);
-            let red = count_red_banner(bgra, width, height, cx, cy, rad);
+            let (avg_lum, red_ratio, _sil_ratio) =
+                tile_center_stats(bgra, width, height, cx, cy, icon_rad);
             let doors = detect_doors_two_wall(bgra, width, height, cxf, cyf, sx, sy, 2);
 
             let kind = if u == 0 && v == 4 {
                 TileKind::Path
-            } else if sil >= 12 && gold < 15 && u >= 2 {
+            } else if sil >= 14 && gold < 15 && u >= 2 {
                 TileKind::Architect
-            } else if red >= 12 {
+            } else if red_ratio >= 0.20 {
+                TileKind::Guardhouse
+            } else if avg_lum >= 38.0 && red_ratio >= 0.05 {
+                TileKind::Commander
+            } else if avg_lum >= 38.0 {
                 TileKind::ContentRoom
             } else if doors != 0 || gold >= 16 {
                 TileKind::Path
@@ -389,14 +444,20 @@ pub fn analyze_temple_bgra(
             };
 
             let final_doors = if u == 0 && v == 4 {
-                DIR_NE
+                DIR_NE | DIR_NW | DIR_SE
             } else {
                 doors
+            };
+            let valid_green = if kind == TileKind::Empty {
+                tile_green_level(bgra, width, height, cxf, cyf, sx, sy)
+            } else {
+                0
             };
 
             grid[u][v] = TempleTile {
                 kind,
                 doors: final_doors,
+                valid_green,
                 screen_x: cx,
                 screen_y: cy,
             };
@@ -529,6 +590,10 @@ mod tests {
                 r"C:\Users\Muro\.gemini\antigravity\brain\ffc7b781-33c1-422e-bfc5-e33a69c7c916\.user_uploaded\media_1797806733284_abcb407f.jpg",
             ),
             (
+                "1-card-guardhouse",
+                r"C:\Users\Muro\.gemini\antigravity\brain\ffc7b781-33c1-422e-bfc5-e33a69c7c916\.user_uploaded\media_1797807706346_d9440154.jpg",
+            ),
+            (
                 "16:9",
                 r"C:\Users\Muro\.gemini\antigravity\brain\ffc7b781-33c1-422e-bfc5-e33a69c7c916\.user_uploaded\media_1797792416502_21009025.jpg",
             ),
@@ -541,6 +606,18 @@ mod tests {
             }
             let plan = analyze_temple_file(p)
                 .unwrap_or_else(|e| panic!("{label} analyze_temple_file failed: {e}"));
+
+            if label == "1-card-guardhouse" {
+                assert_eq!(plan.steps.len(), 1, "{label}: expected 1 Guardhouse step");
+                assert!(plan.steps[0].is_side_room, "{label}: Guardhouse must be a side room");
+                let pos = (plan.steps[0].target_u, plan.steps[0].target_v);
+                assert!(
+                    pos == (3, 8) || pos == (4, 7),
+                    "{label}: expected bright-green synergy tile (3,8) or (4,7) next to Commander, got {pos:?} (card='{}')",
+                    plan.steps[0].card_name
+                );
+                continue;
+            }
 
             if label == "5-cards-21:9" {
                 // Content rooms must never be placed on the main highway (is_side_room == false)

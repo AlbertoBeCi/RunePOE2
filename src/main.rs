@@ -9,6 +9,7 @@ mod parser;
 mod prices;
 mod rumours;
 mod runeshape_items;
+mod temple_guide;
 mod temple_solver;
 mod temple_vision;
 mod updater;
@@ -531,9 +532,9 @@ fn main() {
                     if let Some(plan) =
                         temple_vision::analyze_temple_bgra(&cap.bgra, cap.width, cap.height, &lines)
                     {
-                        let summary_rows: Vec<String> = if plan.steps.is_empty() {
+                        let mut summary_rows: Vec<String> = if plan.steps.is_empty() {
                             vec![format!(
-                                "Ruta a Atziri: {} pasos restantes (sin cartas en mano)",
+                                "Sin cartas Path compatibles (faltan {} pasos hasta Atziri)",
                                 plan.remaining_steps_to_atziri
                             )]
                         } else {
@@ -551,7 +552,11 @@ fn main() {
                                 })
                                 .collect()
                         };
+                        for tip in &plan.synergy_tips {
+                            summary_rows.push(format!("• {tip}"));
+                        }
                         let rem = plan.remaining_steps_to_atziri;
+                        let placed = plan.steps.len();
 
                         pinned_until_click = true;
                         pinned_at = Instant::now();
@@ -567,8 +572,11 @@ fn main() {
                         if let Ok(mut gst) = gui_ref.lock() {
                             gst.last_rows = summary_rows;
                             gst.status_kind = StatusKind::Ready;
-                            gst.status_text =
-                                format!("Templo: {rem} pasos hasta Atziri (fijo hasta clic)");
+                            gst.status_text = if placed == 0 {
+                                format!("Templo: ninguna Path en mano avanza ({rem} pasos)")
+                            } else {
+                                format!("Templo: {placed} pasos listos ({rem} restantes a Atziri)")
+                            };
                             gst.push_log(format!("Templo analizado ({rem} pasos a Atziri)"));
                         }
                         crate::gui::notify_gui_update();

@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 pub const WM_APP_UPDATE_GUI: u32 = WM_APP + 10;
 
-const WIN_W: i32 = 590;
+const WIN_W: i32 = 640;
 const WIN_H: i32 = 560;
 const RUMOURS_VISIBLE: usize = 6;
 
@@ -34,6 +34,7 @@ const RUMOURS_VISIBLE: usize = 6;
 enum ActiveTab {
     Main,
     Rumours,
+    TempleGuide,
     Hotkeys,
 }
 
@@ -83,12 +84,13 @@ static RUMOURS_SCROLL: Mutex<usize> = Mutex::new(0);
 static CAPTURING_SLOT: Mutex<Option<usize>> = Mutex::new(None);
 static PENDING_MOD_VK: Mutex<Option<u32>> = Mutex::new(None);
 
-const BTN_RECTS: [(i32, i32, i32, i32); 5] = [
-    (18, 160, 144, 198),
-    (152, 160, 274, 198),
-    (282, 160, 404, 198),
-    (412, 160, 488, 198),
-    (496, 160, 566, 198),
+const BTN_RECTS: [(i32, i32, i32, i32); 6] = [
+    (18, 160, 134, 198),
+    (142, 160, 254, 198),
+    (262, 160, 374, 198),
+    (382, 160, 456, 198),
+    (464, 160, 534, 198),
+    (542, 160, 614, 198),
 ];
 
 const HOTKEY_CHANGE_RECTS: [(i32, i32, i32, i32); 3] = [
@@ -375,6 +377,17 @@ unsafe extern "system" fn gui_wnd_proc(
                             4 => {
                                 cancel_capture_if_active();
                                 let mut tab = ACTIVE_TAB.lock().unwrap();
+                                *tab = if *tab == ActiveTab::TempleGuide {
+                                    ActiveTab::Main
+                                } else {
+                                    *RUMOURS_SCROLL.lock().unwrap() = 0;
+                                    ActiveTab::TempleGuide
+                                };
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            5 => {
+                                cancel_capture_if_active();
+                                let mut tab = ACTIVE_TAB.lock().unwrap();
                                 *tab = if *tab == ActiveTab::Hotkeys {
                                     ActiveTab::Main
                                 } else {
@@ -489,9 +502,14 @@ unsafe extern "system" fn gui_wnd_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_MOUSEWHEEL => {
-            if *ACTIVE_TAB.lock().unwrap() == ActiveTab::Rumours {
+            let tab = *ACTIVE_TAB.lock().unwrap();
+            if tab == ActiveTab::Rumours || tab == ActiveTab::TempleGuide {
                 let delta = ((wparam.0 >> 16) as u16) as i16;
-                let total = crate::rumours::EXPEDITION_RUMOURS.len();
+                let total = if tab == ActiveTab::Rumours {
+                    crate::rumours::EXPEDITION_RUMOURS.len()
+                } else {
+                    crate::temple_guide::TEMPLE_GUIDE.len()
+                };
                 let max_scroll = total.saturating_sub(RUMOURS_VISIBLE);
                 let mut sc = RUMOURS_SCROLL.lock().unwrap();
                 if delta < 0 {
@@ -707,6 +725,7 @@ unsafe fn paint_gui(hwnd: HWND) {
             format!("Precios ({})", hk.refresh),
             format!("Update ({})", hk.update),
             "Rumores".to_string(),
+            "Templo".to_string(),
             "Teclas".to_string(),
         ];
 
@@ -714,7 +733,8 @@ unsafe fn paint_gui(hwnd: HWND) {
         for (idx, &(l, t, r, b)) in BTN_RECTS.iter().enumerate() {
             let is_hover = hover == Some(idx);
             let is_active = (idx == 3 && active_tab == ActiveTab::Rumours)
-                || (idx == 4 && active_tab == ActiveTab::Hotkeys);
+                || (idx == 4 && active_tab == ActiveTab::TempleGuide)
+                || (idx == 5 && active_tab == ActiveTab::Hotkeys);
             let btn_bg = CreateSolidBrush(if is_hover || is_active {
                 rgb(46, 40, 28)
             } else {
@@ -885,6 +905,58 @@ unsafe fn paint_gui(hwnd: HWND) {
                 cw - 30,
                 484,
             );
+        } else if active_tab == ActiveTab::TempleGuide {
+            let list = crate::temple_guide::TEMPLE_GUIDE;
+            let total = list.len();
+            let scroll = (*RUMOURS_SCROLL.lock().unwrap()).min(total.saturating_sub(RUMOURS_VISIBLE));
+            let end = (scroll + RUMOURS_VISIBLE).min(total);
+
+            SelectObject(hdc, font_bold);
+            SetTextColor(hdc, rgb(235, 198, 115));
+            draw_text_line(
+                hdc,
+                &format!(
+                    "Guía Templo Vaal (Alva / Atziri / Sinergias) [{}-{} de {} · rueda scroll]",
+                    scroll + 1,
+                    end,
+                    total
+                ),
+                30,
+                y,
+                cw - 30,
+                y + 20,
+            );
+            y += 24;
+
+            for item in &list[scroll..end] {
+                let (tag_bg_col, tag_txt_col) = match item.tag {
+                    "ATZIRI" => (rgb(62, 50, 22), rgb(255, 220, 105)),
+                    "REGLA" => (rgb(24, 42, 62), rgb(135, 200, 250)),
+                    _ => (rgb(24, 52, 36), rgb(125, 235, 165)),
+                };
+                let pill_bg = CreateSolidBrush(tag_bg_col);
+                let pill_pen = CreatePen(PS_SOLID, 1, tag_txt_col);
+                let ob = SelectObject(hdc, pill_bg);
+                let op = SelectObject(hdc, pill_pen);
+                let _ = RoundRect(hdc, 30, y + 2, 86, y + 22, 6, 6);
+                SelectObject(hdc, ob);
+                SelectObject(hdc, op);
+                let _ = DeleteObject(pill_bg);
+                let _ = DeleteObject(pill_pen);
+
+                SelectObject(hdc, font_bold);
+                SetTextColor(hdc, tag_txt_col);
+                draw_text_line(hdc, item.tag, 35, y + 1, 84, y + 22);
+
+                SetTextColor(hdc, rgb(232, 234, 240));
+                draw_text_line(hdc, item.title, 94, y, cw - 30, y + 20);
+
+                SelectObject(hdc, font_body);
+                SetTextColor(hdc, rgb(150, 158, 175));
+                draw_text_line(hdc, item.detail, 94, y + 20, cw - 30, y + 38);
+
+                y += 43;
+            }
         } else if active_tab == ActiveTab::Rumours {
             let list = crate::rumours::EXPEDITION_RUMOURS;
             let total = list.len();

@@ -6,7 +6,9 @@ use crate::temple_solver::{
 use std::path::Path;
 use strsim::jaro_winkler;
 use windows::core::HSTRING;
-use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform};
+use windows::Graphics::Imaging::{
+    BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform,
+};
 use windows::Storage::{FileAccessMode, StorageFile};
 
 pub fn is_temple_console(lines: &[OcrLine]) -> bool {
@@ -29,6 +31,10 @@ fn px_rgb(bgra: &[u8], w: u32, h: u32, x: i32, y: i32) -> (u8, u8, u8) {
     }
     let idx = ((y as usize) * (w as usize) + (x as usize)) * 4;
     (bgra[idx + 2], bgra[idx + 1], bgra[idx])
+}
+
+fn is_wall(r: u8, g: u8, b: u8) -> bool {
+    r > 48 && g > 38 && r.saturating_sub(b) > 14
 }
 
 fn is_warm_gold(r: u8, g: u8, b: u8) -> bool {
@@ -56,6 +62,23 @@ fn count_gold_box(bgra: &[u8], w: u32, h: u32, cx: i32, cy: i32, rad: i32, step:
     cnt
 }
 
+fn count_red_banner(bgra: &[u8], w: u32, h: u32, cx: i32, cy: i32, rad: i32) -> u32 {
+    let mut cnt = 0u32;
+    let mut dy = -rad;
+    while dy <= rad {
+        let mut dx = -rad;
+        while dx <= rad {
+            let (r, g, b) = px_rgb(bgra, w, h, cx + dx, cy + dy);
+            if r > 70 && r.saturating_sub(g) > 30 && r.saturating_sub(b) > 35 {
+                cnt += 1;
+            }
+            dx += 2;
+        }
+        dy += 2;
+    }
+    cnt
+}
+
 fn count_silver_box(bgra: &[u8], w: u32, h: u32, cx: i32, cy: i32, rad: i32, step: i32) -> u32 {
     let mut cnt = 0u32;
     let mut dy = -rad;
@@ -71,6 +94,86 @@ fn count_silver_box(bgra: &[u8], w: u32, h: u32, cx: i32, cy: i32, rad: i32, ste
         dy += step;
     }
     cnt
+}
+
+/// Checks whether a corridor with BOTH left and right parallel gold walls exits along (du, dv).
+fn has_corridor_exit(
+    bgra: &[u8],
+    w: u32,
+    h: u32,
+    cx: f32,
+    cy: f32,
+    du: i32,
+    dv: i32,
+    sx: f32,
+    sy: f32,
+) -> bool {
+    let rx = ((du - dv) as f32) * sx;
+    let ry = ((-du - dv) as f32) * sy;
+    let (qx, qy) = if du != 0 { (-sx, -sy) } else { (sx, -sy) };
+
+    let mut left_hits = 0u32;
+    let mut right_hits = 0u32;
+    for &t in &[0.28f32, 0.36, 0.44] {
+        let bx = cx + rx * t;
+        let by = cy + ry * t;
+        let mut l_ok = false;
+        let mut r_ok = false;
+        for &off in &[0.10f32, 0.16, 0.22, 0.28, 0.34] {
+            let (lr, lg, lb) = px_rgb(
+                bgra,
+                w,
+                h,
+                (bx - qx * off).round() as i32,
+                (by - qy * off).round() as i32,
+            );
+            if is_wall(lr, lg, lb) {
+                l_ok = true;
+            }
+            let (rr, rg, rb) = px_rgb(
+                bgra,
+                w,
+                h,
+                (bx + qx * off).round() as i32,
+                (by + qy * off).round() as i32,
+            );
+            if is_wall(rr, rg, rb) {
+                r_ok = true;
+            }
+        }
+        if l_ok {
+            left_hits += 1;
+        }
+        if r_ok {
+            right_hits += 1;
+        }
+    }
+    left_hits >= 2 && right_hits >= 2
+}
+
+fn detect_doors_two_wall(
+    bgra: &[u8],
+    w: u32,
+    h: u32,
+    cx: f32,
+    cy: f32,
+    sx: f32,
+    sy: f32,
+) -> u8 {
+    let mut doors = 0u8;
+    if has_corridor_exit(bgra, w, h, cx, cy, 1, 0, sx, sy) {
+        doors |= DIR_NE;
+    }
+    if has_corridor_exit(bgra, w, h, cx, cy, -1, 0, sx, sy) {
+        doors |= DIR_SW;
+    }
+    if has_corridor_exit(bgra, w, h, cx, cy, 0, 1, sx, sy) {
+        doors |= DIR_NW;
+    }
+    if has_corridor_exit(bgra, w, h, cx, cy, 0, -1, sx, sy) {
+        doors |= DIR_SE;
+    }
+    doors
 }
 
 fn refine_atziri_center(bgra: &[u8], w: u32, h: u32) -> (i32, i32) {
@@ -143,80 +246,38 @@ pub fn analyze_temple_bgra(
     let mut grid = [[TempleTile::default(); 9]; 9];
     for u in 0..9usize {
         for v in 0..9usize {
-            let cx = (atziri_x as f32 + ((u as f32) - 9.0) * sx - ((v as f32) - 4.0) * sx)
-                .round() as i32;
-            let cy = (atziri_y as f32 - ((u as f32) - 9.0) * sy - ((v as f32) - 4.0) * sy)
-                .round() as i32;
+            let cxf = atziri_x as f32 + ((u as f32) - 9.0) * sx - ((v as f32) - 4.0) * sx;
+            let cyf = atziri_y as f32 - ((u as f32) - 9.0) * sy - ((v as f32) - 4.0) * sy;
+            let cx = cxf.round() as i32;
+            let cy = cyf.round() as i32;
 
             let rad = (0.014 * hf).round().max(10.0) as i32;
             let gold = count_gold_box(bgra, width, height, cx, cy, rad, 2);
             let sil = count_silver_box(bgra, width, height, cx, cy, rad - 2, 2);
-
-            let edge_r = (0.0055 * hf).round().max(4.0) as i32;
-            let ne = count_gold_box(
-                bgra,
-                width,
-                height,
-                (cx as f32 + 0.45 * sx) as i32,
-                (cy as f32 - 0.45 * sy) as i32,
-                edge_r,
-                2,
-            );
-            let sw = count_gold_box(
-                bgra,
-                width,
-                height,
-                (cx as f32 - 0.45 * sx) as i32,
-                (cy as f32 + 0.45 * sy) as i32,
-                edge_r,
-                2,
-            );
-            let nw = count_gold_box(
-                bgra,
-                width,
-                height,
-                (cx as f32 - 0.45 * sx) as i32,
-                (cy as f32 - 0.45 * sy) as i32,
-                edge_r,
-                2,
-            );
-            let se = count_gold_box(
-                bgra,
-                width,
-                height,
-                (cx as f32 + 0.45 * sx) as i32,
-                (cy as f32 + 0.45 * sy) as i32,
-                edge_r,
-                2,
-            );
-
-            let mut doors = 0u8;
-            if ne >= 4 {
-                doors |= DIR_NE;
-            }
-            if sw >= 4 {
-                doors |= DIR_SW;
-            }
-            if nw >= 4 {
-                doors |= DIR_NW;
-            }
-            if se >= 4 {
-                doors |= DIR_SE;
-            }
+            let red = count_red_banner(bgra, width, height, cx, cy, rad);
+            let doors = detect_doors_two_wall(bgra, width, height, cxf, cyf, sx, sy);
 
             let kind = if u == 0 && v == 4 {
-                TileKind::Occupied
+                TileKind::Path
             } else if sil >= 12 && gold < 15 && u >= 2 {
                 TileKind::Architect
-            } else if gold >= 12 || doors != 0 {
-                TileKind::Occupied
+            } else if red >= 12 {
+                TileKind::ContentRoom
+            } else if doors != 0 || gold >= 16 {
+                TileKind::Path
             } else {
                 TileKind::Empty
             };
 
+            let final_doors = if u == 0 && v == 4 && doors == 0 {
+                DIR_NE | DIR_NW
+            } else {
+                doors
+            };
+
             grid[u][v] = TempleTile {
                 kind,
-                doors,
+                doors: final_doors,
                 screen_x: cx,
                 screen_y: cy,
             };
@@ -224,16 +285,25 @@ pub fn analyze_temple_bgra(
     }
 
     // Detect up to 6 Room Cards on the left side
-    let card_cx = (0.263 * hf).round() as i32;
+    let card_cx = 0.263 * hf;
+    let csx = 0.045 * hf;
+    let csy = 0.0385 * hf;
     let mut cards = Vec::new();
     for slot in 0..6usize {
-        let card_cy = ((0.2284 + (slot as f32) * 0.1021) * hf).round() as i32;
-        let border_gold = count_gold_box(bgra, width, height, card_cx, card_cy, 22, 3);
+        let card_cy = (0.2284 + (slot as f32) * 0.1021) * hf;
+        let border_gold = count_gold_box(
+            bgra,
+            width,
+            height,
+            card_cx.round() as i32,
+            card_cy.round() as i32,
+            22,
+            3,
+        );
         if border_gold < 8 {
             continue;
         }
 
-        // Find OCR label nearest to this card slot on the left panel
         let mut best_name = String::new();
         let mut best_dist = i32::MAX;
         let max_x = (0.30 * hf) as i32;
@@ -246,7 +316,7 @@ pub fn analyze_temple_bgra(
             if lower.contains("room cards") || lower.contains("life") || lower.contains("shield") {
                 continue;
             }
-            let d = (l.y + l.height / 2 - card_cy).abs();
+            let d = (l.y + l.height / 2 - card_cy.round() as i32).abs();
             if d < max_dy && d < best_dist {
                 best_dist = d;
                 best_name = l.text.trim().to_string();
@@ -258,30 +328,7 @@ pub fn analyze_temple_bgra(
 
         let is_path = best_name.to_lowercase().contains("path");
         let doors = if is_path {
-            let off_x = (0.0125 * hf).round() as i32;
-            let off_y = (0.0107 * hf).round() as i32;
-            let d_ne = count_gold_box(bgra, width, height, card_cx + off_x, card_cy - off_y, 5, 1);
-            let d_sw = count_gold_box(bgra, width, height, card_cx - off_x, card_cy + off_y, 5, 1);
-            let d_nw = count_gold_box(bgra, width, height, card_cx - off_x, card_cy - off_y, 5, 1);
-            let d_se = count_gold_box(bgra, width, height, card_cx + off_x, card_cy + off_y, 5, 1);
-            let mut m = 0u8;
-            if d_ne >= 6 {
-                m |= DIR_NE;
-            }
-            if d_sw >= 6 {
-                m |= DIR_SW;
-            }
-            if d_nw >= 6 {
-                m |= DIR_NW;
-            }
-            if d_se >= 6 {
-                m |= DIR_SE;
-            }
-            if m == 0 {
-                DIR_ALL
-            } else {
-                m
-            }
+            detect_doors_two_wall(bgra, width, height, card_cx, card_cy, csx, csy)
         } else {
             DIR_ALL
         };
@@ -291,8 +338,8 @@ pub fn analyze_temple_bgra(
             name: best_name,
             is_path,
             doors,
-            screen_x: card_cx,
-            screen_y: card_cy,
+            screen_x: card_cx.round() as i32,
+            screen_y: card_cy.round() as i32,
         });
     }
 

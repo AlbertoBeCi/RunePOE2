@@ -76,32 +76,54 @@ fn count_silver_box(bgra: &[u8], w: u32, h: u32, cx: i32, cy: i32, rad: i32, ste
 fn refine_atziri_center(bgra: &[u8], w: u32, h: u32) -> (i32, i32) {
     let wf = w as f32;
     let hf = h as f32;
-    let nom_x = (wf * 0.5 + 0.5595 * hf).round() as i32;
-    let nom_y = (0.2753 * hf).round() as i32;
+    let x_start = (wf * 0.45) as i32;
+    let x_end = (wf * 0.92) as i32;
+    let y_start = (hf * 0.15) as i32;
+    let y_end = (hf * 0.36) as i32;
 
-    let mut sum_x = 0i64;
-    let mut sum_y = 0i64;
-    let mut count = 0i64;
-    let mut dy = -45;
-    while dy <= 45 {
-        let mut dx = -45;
-        while dx <= 45 {
-            let (r, g, b) = px_rgb(bgra, w, h, nom_x + dx, nom_y + dy);
-            if r > 120 && g > 120 && b > 120 && r.abs_diff(b) < 25 {
-                sum_x += (nom_x + dx) as i64;
-                sum_y += (nom_y + dy) as i64;
-                count += 1;
+    let mut best_x = 0i32;
+    let mut best_y = 0i32;
+    let mut best_score = 0u32;
+
+    let mut y = y_start;
+    while y <= y_end {
+        let mut x = x_start;
+        while x <= x_end {
+            let score = count_silver_box(bgra, w, h, x, y, 16, 2);
+            if score > best_score {
+                best_score = score;
+                best_x = x;
+                best_y = y;
             }
-            dx += 2;
+            x += 8;
         }
-        dy += 2;
+        y += 8;
     }
 
-    if count >= 12 {
-        ((sum_x / count) as i32, (sum_y / count) as i32)
-    } else {
-        (nom_x, nom_y)
+    if best_score >= 12 {
+        let mut sum_x = 0i64;
+        let mut sum_y = 0i64;
+        let mut count = 0i64;
+        let mut dy = -26;
+        while dy <= 26 {
+            let mut dx = -26;
+            while dx <= 26 {
+                let (r, g, b) = px_rgb(bgra, w, h, best_x + dx, best_y + dy);
+                if r > 120 && g > 120 && b > 120 && r.abs_diff(b) < 25 {
+                    sum_x += (best_x + dx) as i64;
+                    sum_y += (best_y + dy) as i64;
+                    count += 1;
+                }
+                dx += 2;
+            }
+            dy += 2;
+        }
+        if count >= 8 {
+            return ((sum_x / count) as i32, (sum_y / count) as i32);
+        }
     }
+
+    ((wf * 0.5 + 0.5595 * hf).round() as i32, (0.2753 * hf).round() as i32)
 }
 
 pub fn analyze_temple_bgra(
@@ -214,8 +236,10 @@ pub fn analyze_temple_bgra(
         // Find OCR label nearest to this card slot on the left panel
         let mut best_name = String::new();
         let mut best_dist = i32::MAX;
+        let max_x = (0.30 * hf) as i32;
+        let max_dy = (0.045 * hf) as i32;
         for l in ocr_lines {
-            if l.x > (width as i32) / 4 {
+            if l.x > max_x {
                 continue;
             }
             let lower = l.text.trim().to_lowercase();
@@ -223,7 +247,7 @@ pub fn analyze_temple_bgra(
                 continue;
             }
             let d = (l.y + l.height / 2 - card_cy).abs();
-            if d < 36 && d < best_dist {
+            if d < max_dy && d < best_dist {
                 best_dist = d;
                 best_name = l.text.trim().to_string();
             }

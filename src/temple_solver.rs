@@ -224,15 +224,15 @@ pub fn solve_fastest_to_atziri(
                 let c = &cards[ci];
                 let has_req = (c.doors & req_mask) == req_mask;
                 if c.is_path && c.doors == req_mask {
-                    (4u8, 0usize)
+                    (4u8, std::cmp::Reverse(ci))
                 } else if c.is_path && has_req {
-                    (3u8, 0usize)
+                    (3u8, std::cmp::Reverse(ci))
                 } else if c.is_path {
-                    (2u8, 0usize)
+                    (2u8, std::cmp::Reverse(ci))
                 } else if has_req {
-                    (1u8, 0usize)
+                    (1u8, std::cmp::Reverse(ci))
                 } else {
-                    (0u8, 0usize)
+                    (0u8, std::cmp::Reverse(ci))
                 }
             });
 

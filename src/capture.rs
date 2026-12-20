@@ -52,6 +52,10 @@ pub fn is_escape_down() -> bool {
     unsafe { (GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16) & 0x8000 != 0 }
 }
 
+pub fn is_lbutton_down() -> bool {
+    unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16) & 0x8000 != 0 }
+}
+
 pub fn is_dismiss_input_down() -> bool {
     unsafe {
         let l = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16) & 0x8000 != 0;
@@ -86,6 +90,15 @@ pub fn capture_primary_screen() -> Result<ScreenCapture, String> {
         if width <= 0 || height <= 0 {
             return Err("Invalid screen dimensions".to_string());
         }
+        capture_region_bgra(0, 0, width, height)
+    }
+}
+
+pub fn capture_region_bgra(x: i32, y: i32, width: i32, height: i32) -> Result<ScreenCapture, String> {
+    unsafe {
+        if width <= 0 || height <= 0 {
+            return Err("Invalid capture dimensions".to_string());
+        }
 
         let hdc_screen = GetDC(None);
         if hdc_screen.is_invalid() {
@@ -106,7 +119,7 @@ pub fn capture_primary_screen() -> Result<ScreenCapture, String> {
         }
 
         let old = SelectObject(hdc_mem, hbm);
-        let blt_res = BitBlt(hdc_mem, 0, 0, width, height, hdc_screen, 0, 0, SRCCOPY);
+        let blt_res = BitBlt(hdc_mem, 0, 0, width, height, hdc_screen, x, y, SRCCOPY);
         if blt_res.is_err() {
             SelectObject(hdc_mem, old);
             let _ = DeleteObject(hbm);

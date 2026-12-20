@@ -1,6 +1,6 @@
 [package]
 name = "runepolle"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2021"
 description = "PoE 2 Expedition Runeshape Combinations price overlay using poe.ninja and Windows OCR"
 

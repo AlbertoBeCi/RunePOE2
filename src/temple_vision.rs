@@ -202,12 +202,93 @@ fn has_corridor_exit(
     left_hits >= min_hits && right_hits >= min_hits
 }
 
+/// Returns (x0, y0, width, height) of the left Room Cards diamond strip,
+/// kept clear of the overlay badge placed to the right of each card.
+pub fn card_diamond_strip_rect(screen_w: u32, screen_h: u32) -> (i32, i32, i32, i32) {
+    let hf = screen_h as f32;
+    let x0 = (0.220 * hf).round().max(0.0) as i32;
+    let x1 = (0.305 * hf).round().min(screen_w as f32 - 1.0) as i32;
+    let y0 = (0.160 * hf).round().max(0.0) as i32;
+    let y1 = (0.850 * hf).round().min(screen_h as f32 - 1.0) as i32;
+    (x0, y0, (x1 - x0 + 1).max(1), (y1 - y0 + 1).max(1))
+}
+
+/// Fast pixel-only detector returning the vertical centers (relative to full screen height)
+/// of all visible Room Card diamonds inside a captured strip region.
+pub fn detect_card_ys_in_strip(bgra: &[u8], strip_w: u32, strip_h: u32, full_h: u32, strip_y0: i32) -> Vec<i32> {
+    let hf = full_h as f32;
+    let min_band_h = (0.055 * hf).round().max(12.0) as i32;
+    let mut bands: Vec<(i32, i32)> = Vec::new();
+    let mut in_band = false;
+    let mut start = 0i32;
+    let mut gap = 0i32;
+
+    for y in 0..strip_h as i32 {
+        let mut c = 0u32;
+        let mut x = 0i32;
+        while x < strip_w as i32 {
+            let (r, g, b) = px_rgb(bgra, strip_w, strip_h, x, y);
+            if r > 65 && g > 50 && r.saturating_sub(b) > 20 {
+                c += 1;
+            }
+            x += 2;
+        }
+        if c >= 2 {
+            if !in_band {
+                in_band = true;
+                start = y;
+            }
+            gap = 0;
+        } else if in_band {
+            gap += 1;
+            if gap > 4 {
+                let end = y - gap;
+                if end - start >= min_band_h {
+                    bands.push((start, end));
+                }
+                in_band = false;
+            }
+        }
+    }
+    if in_band {
+        let end = strip_h as i32 - 1 - gap;
+        if end - start >= min_band_h {
+            bands.push((start, end));
+        }
+    }
+
+    let slot_h = 0.1015 * hf;
+    let mut ys = Vec::new();
+    for (by0, by1) in bands {
+        let bh = (by1 - by0) as f32;
+        if bh > 0.12 * hf {
+            let n = (bh / slot_h).round().max(1.0) as usize;
+            let step = bh / (n as f32);
+            for k in 0..n {
+                let cy = by0 as f32 + (k as f32 + 0.5) * step;
+                ys.push(strip_y0 + cy.round() as i32);
+            }
+        } else {
+            ys.push(strip_y0 + (by0 + by1) / 2);
+        }
+    }
+    ys
+}
+
+pub fn card_ys_changed(prev: &[i32], cur: &[i32]) -> bool {
+    if prev.len() != cur.len() {
+        return true;
+    }
+    prev.iter()
+        .zip(cur.iter())
+        .any(|(a, b)| (a - b).abs() >= 10)
+}
+
 fn find_card_diamonds(bgra: &[u8], w: u32, h: u32) -> Vec<(f32, f32, f32, f32)> {
     let hf = h as f32;
-    let x0 = (0.220 * hf).round().max(0.0) as i32;
-    let x1 = (0.305 * hf).round().min(w as f32 - 1.0) as i32;
-    let y0 = (0.160 * hf).round().max(0.0) as i32;
-    let y1 = (0.850 * hf).round().min(h as f32 - 1.0) as i32;
+    let (x0, y0, sw, sh) = card_diamond_strip_rect(w, h);
+    let x1 = x0 + sw - 1;
+    let y1 = y0 + sh - 1;
     let min_band_h = (0.055 * hf).round().max(12.0) as i32;
 
     let mut bands: Vec<(i32, i32)> = Vec::new();
@@ -671,5 +752,12 @@ mod tests {
                 plan.route_points.len()
             );
         }
+    }
+
+    #[test]
+    fn test_card_ys_changed() {
+        assert!(!card_ys_changed(&[192, 276, 361], &[195, 279, 360]));
+        assert!(card_ys_changed(&[192, 276, 361], &[238, 320]));
+        assert!(card_ys_changed(&[192, 276], &[238, 320]));
     }
 }

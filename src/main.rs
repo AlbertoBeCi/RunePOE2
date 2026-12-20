@@ -400,6 +400,9 @@ fn main() {
             let mut pinned_is_temple = false;
             let mut pinned_at = Instant::now();
             let mut prev_input_down = false;
+            let mut prev_lbutton_down = false;
+            let mut last_card_ys: Vec<i32> = Vec::new();
+            let mut pending_card_check_at: Option<Instant> = None;
             let mut prev_mods = capture::modifier_states();
             let mut prev_pad = capture::gamepad_buttons_mask();
 
@@ -459,6 +462,8 @@ fn main() {
                         {
                             pinned_until_click = false;
                             pinned_is_temple = false;
+                            pending_card_check_at = None;
+                            last_card_ys.clear();
                             if let Ok(mut st) = state_ref.lock() {
                                 st.panel = None;
                                 st.temple = None;
@@ -475,7 +480,61 @@ fn main() {
                             continue;
                         }
                         prev_input_down = input_down;
-                        continue;
+
+                        // While pinned in Temple mode, check the left card strip shortly after a mouse click
+                        // so badges move smoothly as PoE 2 re-centers the remaining Room Cards.
+                        let mut auto_rescan = false;
+                        if pinned_is_temple {
+                            let lb_down = capture::is_lbutton_down();
+                            if !lb_down
+                                && prev_lbutton_down
+                                && pinned_at.elapsed() >= Duration::from_millis(250)
+                            {
+                                pending_card_check_at =
+                                    Some(Instant::now() + Duration::from_millis(260));
+                            }
+                            prev_lbutton_down = lb_down;
+
+                            if let Some(due) = pending_card_check_at {
+                                if Instant::now() >= due {
+                                    pending_card_check_at = None;
+                                    let (sw, sh) = unsafe {
+                                        (
+                                            windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+                                                windows::Win32::UI::WindowsAndMessaging::SM_CXSCREEN,
+                                            )
+                                            .max(1) as u32,
+                                            windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+                                                windows::Win32::UI::WindowsAndMessaging::SM_CYSCREEN,
+                                            )
+                                            .max(1) as u32,
+                                        )
+                                    };
+                                    let (rx, ry, rw, rh) =
+                                        temple_vision::card_diamond_strip_rect(sw, sh);
+                                    if let Ok(strip) = capture::capture_region_bgra(rx, ry, rw, rh) {
+                                        let cur_ys = temple_vision::detect_card_ys_in_strip(
+                                            &strip.bgra,
+                                            strip.width,
+                                            strip.height,
+                                            sh,
+                                            ry,
+                                        );
+                                        if temple_vision::card_ys_changed(&last_card_ys, &cur_ys) {
+                                            auto_rescan = true;
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            prev_lbutton_down = false;
+                            pending_card_check_at = None;
+                        }
+
+                        if !auto_rescan {
+                            continue;
+                        }
+                        // Fall through to re-scan the Temple screen cleanly
                     }
                 } else {
                     thread::sleep(Duration::from_millis(50));
@@ -570,6 +629,29 @@ fn main() {
                         pinned_is_temple = true;
                         pinned_at = Instant::now();
                         prev_input_down = capture::is_escape_down();
+                        prev_lbutton_down = capture::is_lbutton_down();
+                        pending_card_check_at = None;
+                        let (rx, ry, rw, rh) =
+                            temple_vision::card_diamond_strip_rect(cap.width, cap.height);
+                        let mut strip_buf =
+                            vec![0u8; (rw as usize) * (rh as usize) * 4];
+                        let full_stride = (cap.width as usize) * 4;
+                        let strip_stride = (rw as usize) * 4;
+                        for row in 0..rh as usize {
+                            let src_off = ((ry as usize) + row) * full_stride + (rx as usize) * 4;
+                            let dst_off = row * strip_stride;
+                            if src_off + strip_stride <= cap.bgra.len() {
+                                strip_buf[dst_off..dst_off + strip_stride]
+                                    .copy_from_slice(&cap.bgra[src_off..src_off + strip_stride]);
+                            }
+                        }
+                        last_card_ys = temple_vision::detect_card_ys_in_strip(
+                            &strip_buf,
+                            rw as u32,
+                            rh as u32,
+                            cap.height,
+                            ry,
+                        );
 
                         if let Ok(mut st) = state_ref.lock() {
                             st.panel = None;

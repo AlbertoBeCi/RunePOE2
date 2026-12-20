@@ -747,8 +747,8 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
 
-        // 2) Matching card badge on the left Room Cards panel
-        let cx = step.card_x + 56;
+        // 2) Matching card badge on the left Room Cards panel (offset clear of card diamond scan strip)
+        let cx = step.card_x + 64;
         let cy = step.card_y;
         let bg_card = CreateSolidBrush(card_bg);
         let pen_card = CreatePen(PS_SOLID, 2, border_col);
